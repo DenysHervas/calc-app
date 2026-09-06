@@ -1,0 +1,70 @@
+/* Кастомные стили для калькулятора доставки */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --success: #10b981;
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Стилизация ползунка веса */
+input[type=range] {
+  accent-color: #2563eb;
+}
+
+/* Стилизация карты Leaflet */
+#map {
+  height: 100%;
+  min-height: 420px;
+  width: 100%;
+  border-radius: 1rem;
+  z-index: 10;
+}
+
+.custom-map-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Печатные стили */
+@media print {
+  body {
+    background: #fff !important;
+  }
+  #map-container,
+  #btn-swap,
+  #popular-routes-container,
+  #btn-copy,
+  #btn-print,
+  #btn-save,
+  header {
+    display: none !important;
+  }
+  #calculation-card {
+    box-shadow: none !important;
+    border: 1px solid #e2e8f0 !important;
+    width: 100% !important;
+  }
+}
+
+/* Плавные переходы для интерактивных элементов */
+.transition-smooth {
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Скрытие спиннеров у числового инпута */
+input::-webkit-outer-spin-button,
+input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type=number] {
+  -moz-appearance: textfield;
+}
