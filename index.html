@@ -3,459 +3,552 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Калькулятор доставки по Украине | Расчет по автотранспорту</title>
-  
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  
+  <title>Калькулятор грузоперевозок по Украине | Расчет по автотранспорту</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+
   <!-- Leaflet CSS & JS -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
-  <!-- Google Fonts & Custom CSS -->
   <link rel="stylesheet" href="styles.css">
 </head>
-<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Перейти к калькулятору</a>
 
-  <!-- Шапка / Навбар -->
-  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-md shadow-blue-500/20">
-          🚛
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/>
+            <path d="M15 18H9"/>
+            <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/>
+            <circle cx="17" cy="18" r="2"/>
+            <circle cx="7" cy="18" r="2"/>
+          </svg>
         </div>
-        <div>
-          <h1 class="text-lg sm:text-xl font-bold text-slate-900 leading-tight">Калькулятор доставки по Украине</h1>
-          <p class="text-xs text-slate-500 hidden sm:block">Тариф от цены ДТ &bull; Каскадный выбор городов &bull; Автоподбор авто</p>
+        <div class="brand-copy">
+          <h1 id="page-title">Калькулятор доставки по Украине</h1>
+          <p class="brand-subtitle">Тариф от цены ДТ · Автоподбор авто · НДС 20%</p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          ⛽ Динамический тариф от цены ДТ
+
+      <div class="header-telemetry">
+        <span class="header-chip header-chip--fuel">
+          <span class="chip-dot chip-dot--emerald" aria-hidden="true"></span>
+          <span>ДТ: <strong id="header-fuel-rate">92.40 ₴/л</strong></span>
+        </span>
+        <span id="header-route-chip" class="header-chip header-chip--route">
+          <span class="chip-dot chip-dot--blue" aria-hidden="true"></span>
+          <span id="header-route-label">ORS · Украина</span>
         </span>
       </div>
     </div>
   </header>
 
-  <!-- Основной контейнер -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-
-    <!-- БОЛЬШОЙ И ЯРКИЙ БАННЕР ПРЕДУПРЕЖДЕНИЯ ДЛЯ ВЕСА < 1 ТОННЫ -->
-    <div id="postal-recommendation" style="display: none;" class="mb-6 p-5 sm:p-6 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-4 shadow-lg shadow-amber-500/10 transition-all">
-      <div class="w-12 h-12 rounded-xl bg-amber-200/80 border border-amber-300 text-amber-900 flex items-center justify-center text-2xl shrink-0">
-        ⚠️
-      </div>
-      <div>
-        <h3 class="text-base sm:text-lg font-extrabold text-amber-950 flex items-center gap-2">
-          Обратите внимание!
-        </h3>
-        <p class="text-sm sm:text-base font-medium mt-1 leading-relaxed text-amber-900">
-          Вес вашего груза менее 1 тонны. Аренда отдельного авто может быть невыгодной. 
-          Рекомендуем воспользоваться службой экспресс-доставки (например, <b>Нова Пошта</b>) или оформить доставку догрузом (попутным транспортом).
-        </p>
-      </div>
-    </div>
-
-    <!-- Предупреждение о негабарите (если параметры превышают Еврофуру) -->
-    <div id="oversized-warning" style="display: none;" class="mb-6 p-5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 flex items-start gap-4 shadow-md shadow-rose-500/10">
-      <div class="w-10 h-10 rounded-xl bg-rose-200 text-rose-900 flex items-center justify-center text-xl shrink-0 font-bold">
-        🛑
-      </div>
-      <div>
-        <h4 class="font-bold text-sm sm:text-base text-rose-950">Груз превышает стандартные габариты/вес еврофуры (негабаритный груз)</h4>
-        <p class="text-xs sm:text-sm mt-0.5 text-rose-900 font-medium">
-          Максимальные параметры стандартной еврофуры: <b>Вес до 22 т</b>, <b>Длина до 13.6 м</b>, <b>Ширина до 2.4 м</b>, <b>Высота до 2.4 м</b>. Для перевозки вашего груза потребуется спецтранспорт или трал с согласованием маршрута.
-        </p>
-      </div>
-    </div>
-
-    <!-- Сетка из 2-х колонок -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-      
-      <!-- Левая колонка: Форма ввода и результаты -->
-      <div class="lg:col-span-6 space-y-6">
-        
-        <!-- Карточка 1: Выбор городов (каскадные списки без ручного ввода) -->
-        <div class="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-          <h2 class="text-base font-bold text-slate-900 mb-4 flex items-center justify-between">
-            <span class="flex items-center gap-2">
-              <span>📍</span> 1. Маршрут перевозки
-            </span>
-            <span class="text-[11px] font-medium text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">Каскадный выбор</span>
-          </h2>
-
-          <div class="space-y-4">
-            
-            <!-- Блок Отправления: Область -> Город -->
-            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-              <div class="flex items-center gap-1.5 text-xs font-bold text-emerald-700 uppercase tracking-wide">
-                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                Пункт отправления (Точка А)
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label for="select-region-from" class="block text-[11px] font-semibold text-slate-600 mb-1">1. Выберите область:</label>
-                  <select id="select-region-from" class="w-full bg-white border border-slate-300 text-slate-900 text-xs rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition shadow-sm">
-                    <!-- Заполняется динамически -->
-                  </select>
-                </div>
-                <div>
-                  <label for="select-city-from" class="block text-[11px] font-semibold text-slate-600 mb-1">2. Выберите город / райцентр:</label>
-                  <select id="select-city-from" class="w-full bg-white border border-slate-300 text-slate-900 text-xs rounded-lg p-2.5 font-bold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition shadow-sm">
-                    <!-- Фильтруется по выбранной области -->
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <!-- Кнопка смены направления (⇅) -->
-            <div class="flex items-center justify-center -my-2 relative z-10">
-              <button id="btn-swap" type="button" title="Поменять пункты местами" class="bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 w-9 h-9 rounded-full flex items-center justify-center shadow-sm transition hover:rotate-180 duration-300">
-                ⇅
-              </button>
-            </div>
-
-            <!-- Блок Назначения: Область -> Город -->
-            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-              <div class="flex items-center gap-1.5 text-xs font-bold text-blue-700 uppercase tracking-wide">
-                <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
-                Пункт назначения (Точка Б)
-              </div>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label for="select-region-to" class="block text-[11px] font-semibold text-slate-600 mb-1">1. Выберите область:</label>
-                  <select id="select-region-to" class="w-full bg-white border border-slate-300 text-slate-900 text-xs rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition shadow-sm">
-                    <!-- Заполняется динамически -->
-                  </select>
-                </div>
-                <div>
-                  <label for="select-city-to" class="block text-[11px] font-semibold text-slate-600 mb-1">2. Выберите город / райцентр:</label>
-                  <select id="select-city-to" class="w-full bg-white border border-slate-300 text-slate-900 text-xs rounded-lg p-2.5 font-bold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition shadow-sm">
-                    <!-- Фильтруется по выбранной области -->
-                  </select>
-                </div>
-              </div>
-            </div>
-
-          </div>
-        </div>
-
-        <!-- Карточка 2: Параметры груза и подбор машины -->
-        <div class="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-          <h2 class="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
-            <span>📦</span> 2. Параметры груза и транспорт
-          </h2>
-
-          <!-- Ввод веса и габаритов -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
-            
-            <!-- Вес (тонны) -->
-            <div class="col-span-2 sm:col-span-1 bg-slate-50 p-3 rounded-xl border border-slate-200">
-              <label for="cargo-weight" class="block text-[11px] font-semibold text-slate-600 mb-1">
-                Вес груза (т):
-              </label>
-              <div class="flex items-center gap-1">
-                <input id="cargo-weight" type="number" min="0.1" max="30" step="0.1" value="1.5" class="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none">
-                <span class="text-xs font-semibold text-slate-500">т</span>
-              </div>
-              <div id="cargo-weight-kg" class="text-[10px] text-slate-400 mt-1 font-medium">1 500 кг</div>
-            </div>
-
-            <!-- Длина (мм) -->
-            <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
-              <label for="cargo-length" class="block text-[11px] font-semibold text-slate-600 mb-1">
-                Длина (мм):
-              </label>
-              <input id="cargo-length" type="number" min="100" max="18000" step="100" value="3200" class="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none">
-              <div class="text-[10px] text-slate-400 mt-1">до 13 600 мм</div>
-            </div>
-
-            <!-- Ширина (мм) -->
-            <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
-              <label for="cargo-width" class="block text-[11px] font-semibold text-slate-600 mb-1">
-                Ширина (мм):
-              </label>
-              <input id="cargo-width" type="number" min="100" max="4000" step="50" value="1900" class="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none">
-              <div class="text-[10px] text-slate-400 mt-1">до 2 400 мм</div>
-            </div>
-
-            <!-- Высота (мм) -->
-            <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
-              <label for="cargo-height" class="block text-[11px] font-semibold text-slate-600 mb-1">
-                Высота (мм):
-              </label>
-              <input id="cargo-height" type="number" min="100" max="4000" step="50" value="1800" class="w-full bg-white border border-slate-300 rounded-lg p-2 font-bold text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none">
-              <div class="text-[10px] text-slate-400 mt-1">до 2 400 мм</div>
-            </div>
-          </div>
-
-          <!-- Выбор типа машины (автоподбор + ручной выбор) -->
-          <div class="pt-4 border-t border-slate-100">
-            <div class="flex items-center justify-between mb-1.5">
-              <label for="select-vehicle" class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <span>🚚</span> Тип транспорта:
-              </label>
-              <div class="flex items-center gap-2">
-                <span id="vehicle-recommendation-badge" class="inline-flex items-center text-[10px] font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-200">
-                  Автоподбор активен
-                </span>
-                <button id="btn-reset-auto-vehicle" type="button" class="text-[11px] text-blue-600 hover:text-blue-800 underline font-medium" style="display: none;">
-                  Сбросить на авто
-                </button>
-              </div>
-            </div>
-
-            <select id="select-vehicle" class="w-full bg-slate-50 border border-slate-300 text-slate-900 text-sm rounded-xl p-3 font-semibold focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition">
-              <option value="small">Малотоннажные (до 2 т | до 4.2 м) — 50 грн / км</option>
-              <option value="medium">Среднетоннажные (до 10 т | до 7.2 м) — 60 грн / км</option>
-              <option value="heavy">Крупнотоннажные (до 20 т | до 9.6 м) — 75 грн / км</option>
-              <option value="euro">Еврофуры (до 22 т | до 13.6 м) — 90 грн / км</option>
-            </select>
-
-            <p class="text-[11px] text-slate-500 mt-1.5 leading-normal">
-              * Автоматически подбирает минимально необходимый транспорт, в который груз помещается <b>и по весу, и по габаритам</b>. Доступен для ручной смены.
-            </p>
-          </div>
-
-          <!-- Блок: Цена дизельного топлива (ДТ) — основа динамических тарифов -->
-          <div class="mt-4 pt-4 border-t border-slate-100">
-            <div class="flex items-center justify-between mb-1.5 flex-wrap gap-2">
-              <label for="fuel-price-input" class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <span>⛽</span> Цена дизельного топлива:
-              </label>
-              <button id="btn-fetch-fuel" type="button"
-                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold transition shadow-sm">
-                🔄 Обновить цену топлива
-              </button>
-            </div>
-            <div class="flex items-center gap-2">
-              <input id="fuel-price-input" type="number" min="10" max="300" step="0.01" value="92.40"
-                class="w-36 bg-white border border-slate-300 rounded-lg p-2 font-bold text-slate-900 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none">
-              <span class="text-xs text-slate-500 font-medium">грн / л</span>
-            </div>
-            <div id="fuel-price-error" class="hidden text-xs text-red-600 mt-1.5"></div>
-            <!-- Динамические ставки по типам авто (обновляются при изменении цены ДТ) -->
-            <div class="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
-              <div class="flex justify-between text-slate-600">
-                <span>Малотоннажные:</span>
-                <span id="dyn-rate-small" class="font-bold text-slate-800">—</span>
-              </div>
-              <div class="flex justify-between text-slate-600">
-                <span>Среднетоннажные:</span>
-                <span id="dyn-rate-medium" class="font-bold text-slate-800">—</span>
-              </div>
-              <div class="flex justify-between text-slate-600">
-                <span>Крупнотоннажные:</span>
-                <span id="dyn-rate-heavy" class="font-bold text-slate-800">—</span>
-              </div>
-              <div class="flex justify-between text-slate-600">
-                <span>Еврофуры:</span>
-                <span id="dyn-rate-euro" class="font-bold text-slate-800">—</span>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-        <!-- Карточка 3: ИТОГОВЫЙ РАСЧЕТ С НДС И БЕЗ НДС -->
-        <div id="calculation-card" class="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-          
-          <div class="flex items-start justify-between gap-2 pb-4 border-b border-slate-100">
-            <div>
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Стоимость доставки автотранспортом</span>
-              <h3 id="res-route-title" class="text-lg font-bold text-slate-900 mt-0.5">Киев → Белая Церковь</h3>
-            </div>
-            <span id="res-vehicle-badge" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-              Малотоннажные
-            </span>
-          </div>
-
-          <!-- Блок с ценами: С НДС и БЕЗ НДС -->
-          <div class="my-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            
-            <!-- Цена С НДС -->
-            <div class="p-4 rounded-xl bg-slate-900 text-white shadow-inner flex flex-col justify-between">
-              <div class="flex items-center justify-between">
-                <span class="text-xs uppercase tracking-wider text-emerald-400 font-bold">Итоговая стоимость</span>
-                <span class="text-[11px] bg-slate-800 px-2 py-0.5 rounded text-slate-300 font-medium">С НДС 20%</span>
-              </div>
-              <div class="mt-2 text-3xl font-extrabold tracking-tight">
-                <span id="res-price-with-vat">0</span> <span class="text-xl text-emerald-400 font-bold">₴</span>
-              </div>
-              <div class="text-[11px] text-slate-400 mt-1">Окончательная цена за всю машину</div>
-            </div>
-
-            <!-- Цена БЕЗ НДС -->
-            <div class="p-4 rounded-xl bg-slate-100 border border-slate-200 flex flex-col justify-between">
-              <div class="flex items-center justify-between">
-                <span class="text-xs uppercase tracking-wider text-slate-600 font-bold">Стоимость</span>
-                <span class="text-[11px] bg-white border border-slate-300 px-2 py-0.5 rounded text-slate-600 font-medium">БЕЗ НДС</span>
-              </div>
-              <div class="mt-2 text-2xl sm:text-3xl font-bold text-slate-800 tracking-tight">
-                <span id="res-price-without-vat">0</span> <span class="text-xl text-slate-600 font-bold">₴</span>
-              </div>
-              <div class="text-[11px] text-slate-500 mt-1">Расчет: Цена с НДС / 1.2</div>
-            </div>
-
-          </div>
-
-          <!-- Детализация параметров расчета -->
-          <div class="space-y-2 text-xs sm:text-sm">
-            <div class="flex justify-between py-1.5 border-b border-slate-100">
-              <span class="text-slate-500">Вычисленное расстояние:</span>
-              <span id="res-distance" class="font-bold text-slate-900">84 км</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-100">
-              <span class="text-slate-500">Масса груза:</span>
-              <span id="res-weight" class="font-semibold text-slate-800">1.50 т (1 500 кг)</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-100">
-              <span class="text-slate-500">Габариты груза (Д × Ш × В):</span>
-              <span id="res-dimensions" class="font-semibold text-slate-800">3200 × 1900 × 1800 мм</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-100">
-              <span class="text-slate-500">Тип автомобиля:</span>
-              <span id="res-vehicle-name" class="font-semibold text-slate-800">Малотоннажные (до 2 т | до 4.2 м)</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-100">
-              <span class="text-slate-500">Тариф за всю машину:</span>
-              <span id="res-rate" class="font-bold text-blue-700">50 грн / км</span>
-            </div>
-          </div>
-
-          <!-- Формула расчета -->
-          <div class="mt-4 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600">
-            <div class="font-semibold text-slate-700 mb-1">Формула расчета:</div>
-            <div id="res-formula" class="font-mono text-slate-800 text-[11px] sm:text-xs overflow-x-auto">
-              <!-- Заполняется JS -->
-            </div>
-          </div>
-
-          <!-- Кнопки действий -->
-          <div class="mt-5 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
-            <button id="btn-copy" type="button" class="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold transition shadow-sm">
-              📋 Скопировать расчет
-            </button>
-            <button id="btn-print" type="button" class="inline-flex items-center justify-center gap-1 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition shadow-sm" title="Распечатать квитанцию">
-              🖨️ Печать
-            </button>
-          </div>
-
-        </div>
-
-      </div>
-
-      <!-- Правая колонка: Интерактивная карта и тарифная сетка -->
-      <div class="lg:col-span-6 space-y-6">
-        
-        <!-- Контейнер карты Leaflet -->
-        <div id="map-container" class="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200 flex flex-col">
-          <div class="flex items-center justify-between mb-3">
-            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
-              <span>🗺️</span> Маршрут по дорогам Украины
+  <main id="main-content" class="container page-main" tabindex="-1">
+    <div class="workspace-grid">
+      <!-- ЛЕВАЯ КОЛОНКА: Форма параметров -->
+      <form id="calculator-form" class="column-stack" aria-labelledby="page-title" novalidate>
+        <!-- Карточка 1: Маршрут -->
+        <section class="card" aria-labelledby="heading-route">
+          <div class="card-head">
+            <h2 id="heading-route" class="card-title">
+              <span class="step-badge" aria-hidden="true">1</span>
+              Маршрут перевозки
             </h2>
-            <div class="flex items-center gap-2">
-              <span id="distance-loading-indicator" style="display: none;" class="items-center gap-1 text-xs text-blue-600 font-medium">
-                <svg class="animate-spin h-3.5 w-3.5 text-blue-600" fill="none" viewBox="0 0 24 24">
-                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+            <span class="pill-muted">Область → Город</span>
+          </div>
+
+          <!-- Быстрый выбор популярных маршрутов -->
+          <div class="quick-routes" role="group" aria-label="Популярные направления">
+            <button type="button" class="quick-chip" data-from-reg="kyiv-reg" data-from-city="kyiv" data-to-reg="odesa-reg" data-to-city="odesa">Киев → Одесса</button>
+            <button type="button" class="quick-chip" data-from-reg="kyiv-reg" data-from-city="kyiv" data-to-reg="lviv-reg" data-to-city="lviv">Киев → Львов</button>
+            <button type="button" class="quick-chip" data-from-reg="odesa-reg" data-from-city="odesa" data-to-reg="odesa-reg" data-to-city="izmail">Одесса → Измаил (М15)</button>
+            <button type="button" class="quick-chip" data-from-reg="dnipro-reg" data-from-city="dnipro" data-to-reg="kharkiv-reg" data-to-city="kharkiv">Днепр → Харьков</button>
+          </div>
+
+          <div class="route-builder">
+            <fieldset class="subpanel">
+              <legend class="subpanel-legend subpanel-legend--start">
+                <span class="legend-dot legend-dot--start" aria-hidden="true"></span>
+                Пункт отправления (Точка А)
+              </legend>
+              <div class="field-pair">
+                <div class="field">
+                  <label for="select-region-from">Область</label>
+                  <select id="select-region-from" name="region_from" class="control"></select>
+                </div>
+                <div class="field">
+                  <label for="select-city-from">Город / райцентр</label>
+                  <select id="select-city-from" name="city_from" class="control control--strong"></select>
+                </div>
+              </div>
+            </fieldset>
+
+            <div id="waypoints-list" class="waypoints-list" aria-live="polite"></div>
+
+            <div class="route-actions-row">
+              <button id="btn-add-waypoint" type="button" class="btn btn--soft btn--sm">
+                + Добавить точку (догруз +1 300 грн)
+              </button>
+              <button id="btn-swap" type="button" class="swap-btn" aria-label="Поменять пункты отправления и назначения местами">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m7 16-4-4 4-4"/>
+                  <path d="M3 12h18"/>
+                  <path d="m17 8 4 4-4 4"/>
                 </svg>
-                Расчет трассы...
+                <span>Поменять местами</span>
+              </button>
+            </div>
+
+            <fieldset class="subpanel">
+              <legend class="subpanel-legend subpanel-legend--end">
+                <span class="legend-dot legend-dot--end" aria-hidden="true"></span>
+                Пункт назначения (Точка Б)
+              </legend>
+              <div class="field-pair">
+                <div class="field">
+                  <label for="select-region-to">Область</label>
+                  <select id="select-region-to" name="region_to" class="control"></select>
+                </div>
+                <div class="field">
+                  <label for="select-city-to">Город / райцентр</label>
+                  <select id="select-city-to" name="city_to" class="control control--strong"></select>
+                </div>
+              </div>
+            </fieldset>
+          </div>
+        </section>
+
+        <!-- Карточка 2: Параметры груза и транспорт -->
+        <section class="card" aria-labelledby="heading-cargo">
+          <div class="card-head">
+            <h2 id="heading-cargo" class="card-title">
+              <span class="step-badge" aria-hidden="true">2</span>
+              Параметры груза и транспорт
+            </h2>
+            <span id="vehicle-recommendation-badge" class="status-pill status-pill--auto">Автоподбор активен</span>
+          </div>
+
+          <!-- Переключатель типа груза -->
+          <div id="cargo-mode-tablist" class="segmented-tabs" role="tablist" aria-label="Что за груз">
+            <button id="tab-cargo-standard" type="button" class="segmented-tab" role="tab" aria-selected="true" tabindex="0" data-mode="standard">
+              Обычный груз
+            </button>
+            <button id="tab-cargo-pallets" type="button" class="segmented-tab" role="tab" aria-selected="false" tabindex="-1" data-mode="pallets">
+              Европаллеты
+            </button>
+            <button id="tab-cargo-combined" type="button" class="segmented-tab" role="tab" aria-selected="false" tabindex="-1" data-mode="combined">
+              Комбинированный
+            </button>
+          </div>
+
+          <div id="cargo-tabpanel" role="tabpanel" aria-labelledby="tab-cargo-standard">
+            <div id="panel-cargo-standard" class="cargo-panel">
+              <fieldset class="cargo-fieldset">
+                <legend class="visually-hidden">Вес и габариты груза</legend>
+                <div class="metrics-grid">
+                  <div class="metric-field">
+                    <label for="cargo-weight">Вес (т)</label>
+                    <div class="input-unit">
+                      <input id="cargo-weight" name="cargo_weight" type="number" inputmode="decimal" min="0.1" max="30" step="0.1" value="1.5" required aria-describedby="cargo-weight-kg">
+                      <span class="unit-tag" aria-hidden="true">т</span>
+                    </div>
+                    <span id="cargo-weight-kg" class="field-hint">1 500 кг</span>
+                  </div>
+
+                  <div class="metric-field">
+                    <label for="cargo-length">Длина (мм)</label>
+                    <input id="cargo-length" name="cargo_length" type="number" inputmode="numeric" min="100" max="18000" step="100" value="3200" required aria-describedby="hint-length">
+                    <span id="hint-length" class="field-hint">до 13 600 мм</span>
+                  </div>
+
+                  <div class="metric-field">
+                    <label for="cargo-width">Ширина (мм)</label>
+                    <input id="cargo-width" name="cargo_width" type="number" inputmode="numeric" min="100" max="4000" step="50" value="1900" required aria-describedby="hint-width">
+                    <span id="hint-width" class="field-hint">до 2 400 мм</span>
+                  </div>
+
+                  <div class="metric-field">
+                    <label for="cargo-height">Высота (мм)</label>
+                    <input id="cargo-height" name="cargo_height" type="number" inputmode="numeric" min="100" max="4000" step="50" value="1800" required aria-describedby="hint-height">
+                    <span id="hint-height" class="field-hint">до 2 400 мм</span>
+                  </div>
+                </div>
+                <div id="cargo-validation-error" class="inline-error" role="alert" hidden></div>
+              </fieldset>
+            </div>
+
+            <div id="panel-cargo-pallets" class="cargo-panel" hidden>
+              <fieldset class="cargo-fieldset">
+                <legend class="visually-hidden">Параметры европаллет 1200 на 800 мм</legend>
+                <div class="pallets-grid">
+                  <div class="metric-field">
+                    <label for="pallet-count">Количество паллет (шт.)</label>
+                    <div class="input-unit">
+                      <input id="pallet-count" name="pallet_count" type="number" inputmode="numeric" min="1" max="66" step="1" value="4" required aria-describedby="hint-pallet-count">
+                      <span class="unit-tag" aria-hidden="true">шт.</span>
+                    </div>
+                    <span id="hint-pallet-count" class="field-hint">до 33 шт. в еврофуре</span>
+                  </div>
+
+                  <div class="metric-field">
+                    <label for="pallet-weight">Вес 1 паллеты (кг)</label>
+                    <div class="input-unit">
+                      <input id="pallet-weight" name="pallet_weight" type="number" inputmode="decimal" min="1" max="5000" step="10" value="500" required aria-describedby="hint-pallet-weight">
+                      <span class="unit-tag" aria-hidden="true">кг</span>
+                    </div>
+                    <span id="hint-pallet-weight" class="field-hint">1200 × 800 мм (0.96 м²)</span>
+                  </div>
+                </div>
+                <div id="pallet-validation-error" class="inline-error" role="alert" hidden></div>
+              </fieldset>
+
+              <div id="pallet-summary" class="pallet-summary" aria-live="polite">
+                <div class="pallet-stat">
+                  <span class="pallet-stat-label">Суммарный вес:</span>
+                  <strong id="pallet-total-weight">2.00 т (2 000 кг)</strong>
+                </div>
+                <div class="pallet-stat">
+                  <span class="pallet-stat-label">Занимаемое место:</span>
+                  <strong id="pallet-area-ldm">3.84 м² · 1.6 LDM</strong>
+                </div>
+              </div>
+            </div>
+
+            <div id="combined-summary" class="pallet-summary combined-summary" aria-live="polite" hidden>
+              <div class="pallet-stat">
+                <span class="pallet-stat-label">Общий вес:</span>
+                <strong id="combined-total-weight">3.50 т (3 500 кг)</strong>
+              </div>
+              <div class="pallet-stat">
+                <span class="pallet-stat-label">Погрузочная длина:</span>
+                <strong id="combined-total-length">4.80 м</strong>
+              </div>
+              <div class="pallet-stat">
+                <span class="pallet-stat-label">Паллеты:</span>
+                <strong id="combined-pallets-count">4 шт.</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="vehicle-block">
+            <div class="vehicle-head">
+              <label for="select-vehicle">Тип транспорта</label>
+              <button id="btn-reset-auto-vehicle" type="button" class="text-link-btn" style="display: none;">
+                Сбросить на автоподбор
+              </button>
+            </div>
+            <select id="select-vehicle" name="vehicle" class="control control--strong" aria-describedby="vehicle-capacity-note">
+              <option value="small">Малотоннажные (до 2 т | до 4.2 м | до 8 пал.) — 50 грн / км</option>
+              <option value="medium">Среднетоннажные (до 10 т | до 7.2 м | до 18 пал.) — 60 грн / км</option>
+              <option value="heavy">Крупнотоннажные (до 14 т | до 9.6 м | до 24 пал.) — 75 грн / км</option>
+              <option value="euro">Еврофуры (до 22 т | до 13.6 м | до 33 пал.) — 90 грн / км</option>
+            </select>
+            <p id="vehicle-capacity-note" class="field-note">
+              Автоподбор выбирает минимально достаточный транспорт одновременно по массе и всем габаритам.
+            </p>
+            <div id="vehicle-fit-summary" class="fit-meter" aria-live="polite">
+              <div class="fit-meter-group">
+                <div class="fit-meter-row">
+                  <span>Загрузка по весу</span>
+                  <strong id="fit-weight-pct">75%</strong>
+                </div>
+                <div class="fit-track" aria-hidden="true">
+                  <div id="fit-weight-bar" class="fit-fill" style="width: 75%;"></div>
+                </div>
+              </div>
+              <div id="fit-pallets-group" class="fit-meter-group fit-meter-group--pallets" hidden>
+                <div class="fit-meter-row">
+                  <span>Загрузка по паллетоместам</span>
+                  <strong id="fit-pallets-pct">4 из 8 паллет</strong>
+                </div>
+                <div class="fit-track" aria-hidden="true">
+                  <div id="fit-pallets-bar" class="fit-fill" style="width: 50%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Карточка 3: Топливная база -->
+        <section class="card" aria-labelledby="heading-fuel">
+          <div class="card-head">
+            <h2 id="heading-fuel" class="card-title">
+              <span class="step-badge" aria-hidden="true">3</span>
+              Топливный индекс (ДТ)
+            </h2>
+            <button id="btn-fetch-fuel" type="button" class="btn btn--soft btn--sm">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                <path d="M3 3v5h5"/>
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                <path d="M16 16h5v5"/>
+              </svg>
+              <span>Обновить цену ДТ</span>
+            </button>
+          </div>
+
+          <div class="fuel-row">
+            <div class="field fuel-input-field">
+              <label for="fuel-price-input">Средняя цена 1 л ДТ (Украина)</label>
+              <div class="input-unit">
+                <input id="fuel-price-input" name="fuel_price" type="number" inputmode="decimal" min="10" max="300" step="0.01" value="92.40" required aria-describedby="fuel-meta">
+                <span class="unit-tag" aria-hidden="true">₴ / л</span>
+              </div>
+            </div>
+            <p id="fuel-meta" class="fuel-meta-text">Базовое значение · нажмите «Обновить цену ДТ» для загрузки с Мінфін</p>
+          </div>
+
+          <div id="fuel-price-error" class="inline-error" role="alert" hidden></div>
+
+          <div class="rate-chips" aria-label="Текущие ставки по категориям">
+            <div class="rate-chip">
+              <span class="rate-chip-label">Малотоннажные</span>
+              <strong id="dyn-rate-small" class="rate-chip-val">—</strong>
+            </div>
+            <div class="rate-chip">
+              <span class="rate-chip-label">Среднетоннажные</span>
+              <strong id="dyn-rate-medium" class="rate-chip-val">—</strong>
+            </div>
+            <div class="rate-chip">
+              <span class="rate-chip-label">Крупнотоннажные</span>
+              <strong id="dyn-rate-heavy" class="rate-chip-val">—</strong>
+            </div>
+            <div class="rate-chip">
+              <span class="rate-chip-label">Еврофуры</span>
+              <strong id="dyn-rate-euro" class="rate-chip-val">—</strong>
+            </div>
+          </div>
+        </section>
+      </form>
+
+      <!-- ПРАВАЯ КОЛОНКА: Итоги, Карта и Тарифная сетка -->
+      <div class="column-stack">
+        <!-- Карточка 4: Итоговый расчет -->
+        <section id="calculation-card" class="card summary-card" aria-labelledby="summary-heading">
+          <div class="summary-header">
+            <div>
+              <span id="summary-heading" class="eyebrow">Расчет стоимости за автомобиль</span>
+              <h2 id="res-route-title" class="summary-route">Киев → Белая Церковь</h2>
+            </div>
+            <span id="res-vehicle-badge" class="vehicle-tag">Малотоннажные (до 2 т)</span>
+          </div>
+
+          <div class="price-cards">
+            <div class="price-box price-box--primary">
+              <div class="price-box-top">
+                <span class="price-label">Итого к оплате</span>
+                <span class="vat-pill vat-pill--included">С НДС 20%</span>
+              </div>
+              <div class="price-amount">
+                <span id="res-price-with-vat">0</span>
+                <span class="currency">₴</span>
+              </div>
+              <p class="price-caption">Полная стоимость фрахта авто</p>
+            </div>
+
+            <div class="price-box price-box--secondary">
+              <div class="price-box-top">
+                <span class="price-label">Базовая стоимость</span>
+                <span class="vat-pill vat-pill--excluded">БЕЗ НДС</span>
+              </div>
+              <div class="price-amount">
+                <span id="res-price-without-vat">0</span>
+                <span class="currency">₴</span>
+              </div>
+              <p class="price-caption">Формула: Цена с НДС / 1.2</p>
+            </div>
+          </div>
+
+          <div id="res-min-rate-note" class="min-rate-note" hidden></div>
+
+          <dl class="specs-list">
+            <div class="specs-row">
+              <dt>Расстояние маршрута</dt>
+              <dd id="res-distance">84 км</dd>
+            </div>
+            <div id="res-waypoints-row" class="specs-row" hidden>
+              <dt>Промежуточные точки</dt>
+              <dd id="res-waypoints-list"></dd>
+            </div>
+            <div id="res-extra-stops-row" class="specs-row" hidden>
+              <dt>Доплата за догруз (<span id="res-extra-stops-count">0</span>)</dt>
+              <dd id="res-extra-stops-cost" class="spec-highlight">0 ₴</dd>
+            </div>
+            <div id="res-pallets-row" class="specs-row" hidden>
+              <dt>Европаллеты (1200×800)</dt>
+              <dd id="res-pallets-info">4 шт. × 500 кг</dd>
+            </div>
+            <div class="specs-row">
+              <dt>Масса груза</dt>
+              <dd id="res-weight">1.50 т (1 500 кг)</dd>
+            </div>
+            <div class="specs-row">
+              <dt id="res-dimensions-label">Габариты (Д × Ш × В)</dt>
+              <dd id="res-dimensions">3200 × 1900 × 1800 мм</dd>
+            </div>
+            <div class="specs-row">
+              <dt>Выбранный транспорт</dt>
+              <dd id="res-vehicle-name">Малотоннажные (до 2 т | до 4.2 м)</dd>
+            </div>
+            <div class="specs-row">
+              <dt>Тариф за 1 км (с НДС)</dt>
+              <dd id="res-rate" class="spec-highlight">50 грн / км</dd>
+            </div>
+          </dl>
+
+          <div class="formula-box">
+            <span class="formula-title">Формула расчета</span>
+            <div id="res-formula" class="formula-code"></div>
+          </div>
+
+          <div class="action-bar">
+            <button id="btn-copy" type="button" class="btn btn--primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>
+                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+              </svg>
+              <span>Скопировать расчет</span>
+            </button>
+            <button id="btn-print" type="button" class="btn btn--outline">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 6 2 18 2 18 9"/>
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+                <rect width="12" height="8" x="6" y="14"/>
+              </svg>
+              <span>Печать</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Карточка 5: Карта маршрута -->
+        <section id="map-container" class="card map-card" aria-labelledby="heading-map">
+          <div class="map-head">
+            <div class="map-title-group">
+              <h2 id="heading-map" class="card-title">Карта маршрута</h2>
+              <span id="distance-loading-indicator" class="loading-pill" style="display: none;">
+                <span class="spinner" aria-hidden="true"></span>
+                Построение ORS…
               </span>
-              <span class="text-xs font-bold bg-slate-100 text-slate-800 px-2.5 py-1 rounded-lg border border-slate-200">
-                Расстояние: <span id="display-dist-km" class="text-blue-600 font-extrabold">84 км</span>
+            </div>
+
+            <div class="map-controls">
+              <div class="layer-switch" role="group" aria-label="Стиль карты">
+                <button type="button" class="layer-btn is-active" data-tile="osm" aria-pressed="true">OSM</button>
+                <button type="button" class="layer-btn" data-tile="esri" aria-pressed="false">Светлая</button>
+              </div>
+              <span class="dist-badge">
+                <span id="display-dist-km">84 км</span>
+                <span id="display-duration" class="duration-sub" hidden></span>
               </span>
             </div>
           </div>
 
-          <!-- Примечание о маршруте через Украину и Паланку -->
-          <div class="mb-3 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
-            <span>ℹ️</span>
-            <span>Маршрут строго по территории Украины (с учетом законного транзита через участок Паланки на трассе М15 для Бессарабии/Измаила).</span>
+          <div id="route-status-banner" class="route-banner route-banner--info" role="status">
+            <span class="route-banner-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M12 16v-4"/>
+                <path d="M12 8h.01"/>
+              </svg>
+            </span>
+            <span id="route-status-text">Маршрут строго по территории Украины (с сохранением транзита по М15 через Паланку).</span>
           </div>
 
-          <!-- Сама карта -->
-          <div class="h-[400px] rounded-xl overflow-hidden border border-slate-200 relative shadow-inner">
-            <div id="map"></div>
+          <div class="map-frame">
+            <div id="map" role="region" aria-label="Интерактивная карта маршрута по дорогам Украины"></div>
           </div>
 
-          <div class="mt-3 flex items-center justify-between text-[11px] text-slate-400">
-            <span>🟢 Точка А: Отправление</span>
-            <span>🔵 Точка Б: Назначение</span>
+          <div class="map-legend">
+            <span class="legend-item"><span class="legend-dot legend-dot--start" aria-hidden="true"></span> Точка А: Отправление</span>
+            <span id="legend-waypoints-item" class="legend-item" hidden><span class="legend-dot legend-dot--waypoint" aria-hidden="true"></span> 1, 2… Догруз / выгрузка</span>
+            <span class="legend-item"><span class="legend-dot legend-dot--end" aria-hidden="true"></span> Точка Б: Назначение</span>
           </div>
-        </div>
+        </section>
 
-        <!-- Справочная карточка тарифной сетки (динамическая, от цены ДТ) -->
-        <div class="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200">
-          <h3 class="text-sm font-bold text-slate-900 mb-1 flex items-center gap-2">
-            <span>📊</span> Тарифная сетка (за всю машину, с НДС)
-          </h3>
-          <p class="text-[11px] text-slate-500 mb-3">
-            Рассчитывается динамически от цены <b>⛽ 1 л ДТ</b>. Изменение цены топлива мгновенно пересчитывает все ставки.
-          </p>
-          <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
+        <!-- Карточка 6: Тарифная сетка -->
+        <section class="card" aria-labelledby="tariff-table-caption">
+          <div class="card-head">
+            <h2 class="card-title">Тарифная сетка (с НДС)</h2>
+            <span class="pill-muted">От цены ДТ</span>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="tariff-table-caption" class="table-wrapper">
+            <table class="tariff-table">
+              <caption id="tariff-table-caption" class="visually-hidden">Тарифная сетка за автомобиль с НДС 20% в зависимости от стоимости дизельного топлива</caption>
               <thead>
-                <tr class="border-b border-slate-200 text-slate-500">
-                  <th class="pb-2 font-semibold">Категория авто</th>
-                  <th class="pb-2 font-semibold">Лимиты (вес / длина)</th>
-                  <th class="pb-2 font-semibold text-right">Тариф за 1 км (с НДС)</th>
+                <tr>
+                  <th scope="col">Категория авто</th>
+                  <th scope="col">Лимиты (вес / длина / паллеты)</th>
+                  <th scope="col" class="col-num">Тариф за 1 км</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-slate-100 text-slate-700 font-medium">
-                <tr>
-                  <td class="py-2.5 font-bold text-slate-900">Малотоннажные</td>
-                  <td class="py-2.5 text-slate-500">До 2 т &bull; Длина до 4.2 м</td>
-                  <td class="py-2.5 font-extrabold text-right text-emerald-700 text-sm">
-                    <span id="table-rate-small">—</span>
-                  </td>
+              <tbody>
+                <tr data-vehicle="small">
+                  <th scope="row">Малотоннажные</th>
+                  <td>До 2 т · 4.2 м · до 8 пал.</td>
+                  <td class="col-num"><span id="table-rate-small">—</span></td>
                 </tr>
-                <tr>
-                  <td class="py-2.5 font-bold text-slate-900">Среднетоннажные</td>
-                  <td class="py-2.5 text-slate-500">До 10 т &bull; Длина до 7.2 м</td>
-                  <td class="py-2.5 font-extrabold text-right text-emerald-700 text-sm">
-                    <span id="table-rate-medium">—</span>
-                  </td>
+                <tr data-vehicle="medium">
+                  <th scope="row">Среднетоннажные</th>
+                  <td>До 10 т · 7.2 м · до 18 пал.</td>
+                  <td class="col-num"><span id="table-rate-medium">—</span></td>
                 </tr>
-                <tr>
-                  <td class="py-2.5 font-bold text-slate-900">Крупнотоннажные</td>
-                  <td class="py-2.5 text-slate-500">До 20 т &bull; Длина до 9.6 м</td>
-                  <td class="py-2.5 font-extrabold text-right text-emerald-700 text-sm">
-                    <span id="table-rate-heavy">—</span>
-                  </td>
+                <tr data-vehicle="heavy">
+                  <th scope="row">Крупнотоннажные</th>
+                  <td>До 14 т · 9.6 м · до 24 пал.</td>
+                  <td class="col-num"><span id="table-rate-heavy">—</span></td>
                 </tr>
-                <tr>
-                  <td class="py-2.5 font-bold text-slate-900">Еврофуры</td>
-                  <td class="py-2.5 text-slate-500">До 22 т &bull; Длина до 13.6 м</td>
-                  <td class="py-2.5 font-extrabold text-right text-emerald-700 text-sm">
-                    <span id="table-rate-euro">—</span>
-                  </td>
+                <tr data-vehicle="euro">
+                  <th scope="row">Еврофуры</th>
+                  <td>До 22 т · 13.6 м · до 33 пал.</td>
+                  <td class="col-num"><span id="table-rate-euro">—</span></td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p class="text-[11px] text-slate-400 mt-3">
-            * Стандартные ограничения еврофуры: ширина до 2.4 м, высота до 2.4 м. При превышении параметров применяется ставка для негабаритных перевозок.
+          <p class="field-note">
+            Стандартные габариты еврофуры: ширина до 2.4 м, высота до 2.4 м. При превышении применяется спецтариф для негабарита.
           </p>
-        </div>
-
+        </section>
       </div>
-
     </div>
-
   </main>
 
-  <!-- Подвал -->
-  <footer class="bg-white border-t border-slate-200 py-4 mt-12">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-xs text-slate-500">
-      Калькулятор стоимости грузоперевозок по Украине &bull; Фиксированные тарифы за автомобиль &bull; Расчет строго по территории Украины
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Калькулятор грузоперевозок по Украине · Маршрутизация OpenRouteService (strict UA + M15 Паланка)</span>
+      <span>Картография © OpenStreetMap contributors</span>
     </div>
   </footer>
 
-  <!-- Основная логика -->
+  <!-- Область тост-уведомлений (Popover API + фолбэк) -->
+  <div class="toast-region" role="region" aria-label="Уведомления">
+    <div id="app-toast" class="toast" popover="manual" role="status">
+      <span id="app-toast-message"></span>
+      <button id="app-toast-close" type="button" class="toast-close" popovertarget="app-toast" popovertargetaction="hide" aria-label="Закрыть уведомление">✕</button>
+    </div>
+  </div>
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Модальное окно рекомендаций и предупреждений -->
+  <dialog id="warning-modal" class="warning-dialog" aria-labelledby="warning-modal-title" aria-describedby="warning-modal-text" closedby="any">
+    <div class="warning-dialog-card">
+      <button id="warning-modal-close" type="button" class="warning-dialog-close" aria-label="Закрыть предупреждение">×</button>
+      <div id="warning-modal-icon" class="warning-dialog-icon" aria-hidden="true"></div>
+      <h1 id="warning-modal-title" class="warning-dialog-title">Обратите внимание</h1>
+      <p id="warning-modal-text" class="warning-dialog-text"></p>
+      <div class="warning-dialog-actions">
+        <button id="warning-modal-ack" type="button" class="btn btn--primary" autofocus>Понятно</button>
+      </div>
+    </div>
+  </dialog>
+
   <script src="app.js"></script>
 </body>
 </html>

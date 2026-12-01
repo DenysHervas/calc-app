@@ -341,7 +341,8 @@ const VEHICLES = {
     maxWeightTon: 2.0,
     maxLengthMm: 4200,
     maxWidthMm: 2000,
-    maxHeightMm: 2000
+    maxHeightMm: 2000,
+    maxPallets: 8
   },
   medium: {
     id: 'medium',
@@ -350,16 +351,18 @@ const VEHICLES = {
     maxWeightTon: 10.0,
     maxLengthMm: 7200,
     maxWidthMm: 2400,
-    maxHeightMm: 2400
+    maxHeightMm: 2400,
+    maxPallets: 18
   },
   heavy: {
     id: 'heavy',
-    name: 'Крупнотоннажные (до 20 т | до 9.6 м)',
-    shortName: 'Крупнотоннажные (до 20 т)',
-    maxWeightTon: 20.0,
+    name: 'Крупнотоннажные (до 14 т | до 9.6 м)',
+    shortName: 'Крупнотоннажные (до 14 т)',
+    maxWeightTon: 14.0,
     maxLengthMm: 9600,
     maxWidthMm: 2400,
-    maxHeightMm: 2400
+    maxHeightMm: 2400,
+    maxPallets: 24
   },
   euro: {
     id: 'euro',
@@ -368,7 +371,8 @@ const VEHICLES = {
     maxWeightTon: 22.0,
     maxLengthMm: 13600,
     maxWidthMm: 2400,
-    maxHeightMm: 2400
+    maxHeightMm: 2400,
+    maxPallets: 33
   }
 };
 
@@ -403,35 +407,77 @@ const PRESET_DISTANCES = {
   'lviv_ivano-frankivsk': 135
 };
 
+// Лимиты минимального пробега и доплаты за промежуточные точки
+const MIN_BILLABLE_DISTANCE_KM = 100;
+const EXTRA_STOP_FEE_WITH_VAT = 1300;
+
 // Состояние приложения
 const state = {
   regionFromId: 'kyiv-reg',
   cityFromId: 'kyiv',
   regionToId: 'kyiv-reg',
   cityToId: 'bila-tserkva',
-  
+  waypoints: [],
+
+  cargoMode: 'standard',
   weightTon: 1.5,
   lengthMm: 3200,
   widthMm: 1900,
   heightMm: 1800,
+  palletCount: 4,
+  palletWeightKg: 500,
 
   recommendedVehicleId: 'small',
   selectedVehicleId: 'small',
   isManualVehicleOverride: false,
+  activeWarningKey: null,
+  dismissedWarningKey: null,
 
   distanceKm: 84,
   isRouteLoading: false,
   routeCoordinates: null,
+  routeSource: 'fallback',
+  routeViaPalanka: false,
+  routeDurationSec: 0,
+  routeErrorMessage: '',
+  activeTileStyle: 'osm',
 
   // Цена 1 литра дизельного топлива (грн/л) — основа для динамических тарифов
-  dieselPricePerLiter: 92.40
+  dieselPricePerLiter: 92.40,
+  fuelSourceName: '',
+  fuelUpdatedAt: ''
 };
 
-// Инстансы карты Leaflet
+// Инстансы карты Leaflet и контроллер отмены запросов маршрута
 let map = null;
+let baseTileLayer = null;
 let routeLayer = null;
 let startMarker = null;
 let endMarker = null;
+let waypointMarkers = [];
+let nextWaypointUid = 1;
+let routeAbortController = null;
+let tileErrorCount = 0;
+let toastTimer = null;
+let lastFocusedBeforeToast = null;
+let warningModalTimer = null;
+
+const TILE_LAYERS = {
+  osm: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    options: {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 19
+    }
+  },
+  esri: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    options: {
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 18
+    }
+  }
+};
 
 /**
  * Поиск объекта города по ID
@@ -473,11 +519,85 @@ function autoRecommendVehicle(weightTon, lengthMm, widthMm, heightMm) {
   if (weightTon <= 10.0 && lengthMm <= 7200 && widthMm <= 2400 && heightMm <= 2400) {
     return 'medium';
   }
-  // 3. Крупнотоннажные: Вес до 20 т, Длина до 9.6 м (Ширина до 2.4 м, Высота до 2.4 м)
-  if (weightTon <= 20.0 && lengthMm <= 9600 && widthMm <= 2400 && heightMm <= 2400) {
+  // 3. Крупнотоннажные: Вес до 14 т, Длина до 9.6 м (Ширина до 2.4 м, Высота до 2.4 м)
+  if (weightTon <= 14.0 && lengthMm <= 9600 && widthMm <= 2400 && heightMm <= 2400) {
     return 'heavy';
   }
   // 4. Еврофуры: Вес до 22 т, Длина до 13.6 м (Ширина до 2.4 м, Высота до 2.4 м)
+  return 'euro';
+}
+
+/**
+ * Метрики груза в режиме европаллет (1200×800 мм)
+ */
+function getPalletMetrics() {
+  const count = Math.max(1, parseInt(state.palletCount, 10) || 1);
+  const weightKg = Math.max(1, parseFloat(state.palletWeightKg) || 1);
+  const totalKg = count * weightKg;
+  const totalTon = totalKg / 1000;
+  const areaM2 = Math.round(count * 0.96 * 100) / 100;
+  const ldm = Math.round(count * 0.4 * 10) / 10;
+  return { count, weightKg, totalKg, totalTon, areaM2, ldm };
+}
+
+/**
+ * Метрики груза в комбинированном режиме (обычный груз + европаллеты)
+ */
+function getCombinedMetrics() {
+  const pm = getPalletMetrics();
+  const totalTon = Math.round((state.weightTon + pm.totalTon) * 1000) / 1000;
+  const totalKg = Math.round(totalTon * 1000);
+  const totalLoadingLengthM = Math.round(((state.lengthMm / 1000) + (pm.count * 0.4)) * 100) / 100;
+  return {
+    totalTon,
+    totalKg,
+    totalLoadingLengthM,
+    palletCount: pm.count,
+    palletWeightKg: pm.weightKg,
+    palletAreaM2: pm.areaM2
+  };
+}
+
+/**
+ * Текущая эффективная масса груза (т) с учетом выбранного режима
+ */
+function getEffectiveWeightTon() {
+  if (state.cargoMode === 'pallets') return getPalletMetrics().totalTon;
+  if (state.cargoMode === 'combined') return getCombinedMetrics().totalTon;
+  return state.weightTon;
+}
+
+/**
+ * Автоподбор транспорта в режиме европаллет (по суммарному весу И количеству паллетомест)
+ */
+function autoRecommendVehicleForPallets(totalWeightTon, palletCount) {
+  const order = ['small', 'medium', 'heavy', 'euro'];
+  for (const id of order) {
+    const vehicle = VEHICLES[id];
+    if (totalWeightTon <= vehicle.maxWeightTon && palletCount <= vehicle.maxPallets) {
+      return id;
+    }
+  }
+  return 'euro';
+}
+
+/**
+ * Автоподбор транспорта в комбинированном режиме
+ */
+function autoRecommendVehicleForCombined(totalWeightTon, totalLoadingLengthM, widthMm, heightMm, palletCount) {
+  const order = ['small', 'medium', 'heavy', 'euro'];
+  for (const id of order) {
+    const v = VEHICLES[id];
+    if (
+      totalWeightTon <= v.maxWeightTon &&
+      totalLoadingLengthM <= v.maxLengthMm / 1000 &&
+      widthMm <= v.maxWidthMm &&
+      heightMm <= v.maxHeightMm &&
+      palletCount <= v.maxPallets
+    ) {
+      return id;
+    }
+  }
   return 'euro';
 }
 
@@ -489,33 +609,57 @@ function checkOversized(weightTon, lengthMm, widthMm, heightMm) {
 }
 
 /**
- * Расчет стоимости:
- * Тариф = Цена ДТ (грн/л) × Коэффициент_авто
- * Цена за ВСЮ МАШИНУ:
- *   Итоговая цена с НДС = Расстояние (км) × Тариф
- *   Итоговая цена без НДС = Итоговая цена с НДС / 1.2
+ * Расчет стоимости с учетом минимального пробега (100 км) и доплаты за промежуточные точки (1300 грн с НДС):
+ *   billableKm = Math.max(actualKm, 100)
+ *   Итого с НДС = billableKm * rate + extraStopsCount * 1300
+ *   Итого без НДС = Итого с НДС / 1.2
  */
 function calculateCost() {
   const vehicle = VEHICLES[state.selectedVehicleId] || VEHICLES.small;
-  const dist = Math.max(1, state.distanceKm);
+  const actualKm = Math.max(0, Math.round(state.distanceKm));
+  const billableKm = Math.max(actualKm, MIN_BILLABLE_DISTANCE_KM);
+  const isMinDistanceApplied = actualKm < MIN_BILLABLE_DISTANCE_KM;
+
+  const extraStopsCount = state.waypoints.length;
+  const extraStopsFeeWithVat = extraStopsCount * EXTRA_STOP_FEE_WITH_VAT;
 
   // Динамический тариф: Цена ДТ × коэффициент (округляем до 2 знаков)
   const coeff = VEHICLE_COEFFICIENTS[state.selectedVehicleId] || VEHICLE_COEFFICIENTS.small;
   const rate = Math.round(state.dieselPricePerLiter * coeff * 100) / 100;
 
   // Расчет строго по формуле
-  const priceWithVat = dist * rate;
+  const baseFreightWithVat = billableKm * rate;
+  const priceWithVat = baseFreightWithVat + extraStopsFeeWithVat;
   const priceWithoutVat = priceWithVat / 1.2;
 
-  const isLowWeight = state.weightTon < 1.0;
-  const isOversized = checkOversized(state.weightTon, state.lengthMm, state.widthMm, state.heightMm);
+  const effectiveWeightTon = getEffectiveWeightTon();
+  let isLowWeight = false;
+  let isOversized = false;
+
+  if (state.cargoMode === 'pallets') {
+    isLowWeight = state.palletCount <= 2;
+    isOversized = effectiveWeightTon > 22.0 || state.palletCount > 33;
+  } else if (state.cargoMode === 'combined') {
+    const cm = getCombinedMetrics();
+    isOversized = cm.totalTon > 22.0 || cm.totalLoadingLengthM > 13.6 || cm.palletCount > 33 || state.widthMm > 2400 || state.heightMm > 2400;
+  } else {
+    isLowWeight = effectiveWeightTon < 1.0;
+    isOversized = checkOversized(state.weightTon, state.lengthMm, state.widthMm, state.heightMm);
+  }
 
   return {
-    dist,
+    dist: actualKm,
+    actualKm,
+    billableKm,
+    isMinDistanceApplied,
+    extraStopsCount,
+    extraStopsFeeWithVat,
+    baseFreightWithVat: Math.round(baseFreightWithVat),
     rate,
     vehicle,
     priceWithVat: Math.round(priceWithVat),
     priceWithoutVat: Math.round(priceWithoutVat),
+    effectiveWeightTon,
     isLowWeight,
     isOversized
   };
@@ -554,14 +698,18 @@ function updateDynamicRatesDisplay() {
   if (tHeavy)  tHeavy.textContent  = `${rates.heavy.toFixed(2)} ₴ / км`;
   if (tEuro)   tEuro.textContent   = `${rates.euro.toFixed(2)} ₴ / км`;
 
+  // Обновляем отображение цены ДТ в шапке
+  const headerFuel = document.getElementById('header-fuel-rate');
+  if (headerFuel) headerFuel.textContent = `${dt.toFixed(2)} ₴/л`;
+
   // Обновляем опции выпадающего списка авто
   const vehicleSelect = document.getElementById('select-vehicle');
   if (vehicleSelect) {
     const labels = {
-      small:  `Малотоннажные (до 2 т | до 4.2 м) — ${rates.small.toFixed(2)} грн / км`,
-      medium: `Среднетоннажные (до 10 т | до 7.2 м) — ${rates.medium.toFixed(2)} грн / км`,
-      heavy:  `Крупнотоннажные (до 20 т | до 9.6 м) — ${rates.heavy.toFixed(2)} грн / км`,
-      euro:   `Еврофуры (до 22 т | до 13.6 м) — ${rates.euro.toFixed(2)} грн / км`
+      small:  `Малотоннажные (до 2 т | до 4.2 м | до 8 пал.) — ${rates.small.toFixed(2)} грн / км`,
+      medium: `Среднетоннажные (до 10 т | до 7.2 м | до 18 пал.) — ${rates.medium.toFixed(2)} грн / км`,
+      heavy:  `Крупнотоннажные (до 14 т | до 9.6 м | до 24 пал.) — ${rates.heavy.toFixed(2)} грн / км`,
+      euro:   `Еврофуры (до 22 т | до 13.6 м | до 33 пал.) — ${rates.euro.toFixed(2)} грн / км`
     };
     Array.from(vehicleSelect.options).forEach(opt => {
       if (labels[opt.value]) opt.textContent = labels[opt.value];
@@ -570,115 +718,307 @@ function updateDynamicRatesDisplay() {
 }
 
 /**
- * Получает актуальную цену ДТ с сайта minfin.com.ua через CORS-прокси
+ * Доступное объявление для скринридеров (ariaNotify с фолбэком на live region)
  */
-async function fetchFuelPrice() {
-  const btn = document.getElementById('btn-fetch-fuel');
-  const input = document.getElementById('fuel-price-input');
-  const errEl = document.getElementById('fuel-price-error');
-  if (!btn || !input) return;
-
-  btn.disabled = true;
-  btn.innerHTML = '⏳ Загрузка...';
-  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
-
-  try {
-    const targetUrl = 'https://index.minfin.com.ua/markets/fuel/dt/';
-    const proxyUrl  = 'https://api.allorigins.win/raw?url=' + encodeURIComponent(targetUrl);
-    const resp = await fetch(proxyUrl, { signal: AbortSignal.timeout(7000) });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const html = await resp.text();
-
-    // Пробуем найти среднюю цену ДТ в нескольких форматах HTML minfin
-    let price = null;
-
-    // Формат 1: JSON-данные вида "avg":"51.27" или "avg":51.27
-    const jsonMatch = html.match(/"avg"\s*:\s*"?([\d]{2,3}(?:[.,]\d{1,2})?)"?/);
-    if (jsonMatch) price = parseFloat(jsonMatch[1].replace(',', '.'));
-
-    // Формат 2: таблица — первая числовая ячейка в строке с ДТ
-    if (!price) {
-      const tdMatch = html.match(/class="[^"]*fuel[^"]*"[^>]*>[\s\S]{0,200}?(\d{2,3}[.,]\d{1,2})/);
-      if (tdMatch) price = parseFloat(tdMatch[1].replace(',', '.'));
-    }
-
-    // Формат 3: просто первое правдоподобное число цены топлива (40..200 грн)
-    if (!price) {
-      const allNums = [...html.matchAll(/\b(\d{2,3}[.,]\d{2})\b/g)];
-      for (const m of allNums) {
-        const n = parseFloat(m[1].replace(',', '.'));
-        if (n >= 40 && n <= 200) { price = n; break; }
-      }
-    }
-
-    if (price && price >= 40 && price <= 200) {
-      state.dieselPricePerLiter = price;
-      input.value = price.toFixed(2);
-      updateDynamicRatesDisplay();
-      renderResults();
-    } else {
-      throw new Error('Не удалось распознать цену топлива в ответе сервиса');
-    }
-  } catch (err) {
-    console.warn('fetchFuelPrice error:', err);
-    if (errEl) {
-      errEl.textContent = `⚠️ Не удалось обновить цену: ${err.message}. Используется текущее значение.`;
-      errEl.classList.remove('hidden');
-    }
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = '🔄 Обновить цену топлива';
+function announceStatus(message) {
+  if (!message) return;
+  if (typeof document.ariaNotify === 'function') {
+    document.ariaNotify(message);
+    return;
+  }
+  const region = document.getElementById('sr-announcer');
+  if (region) {
+    region.textContent = '';
+    setTimeout(() => { region.textContent = message; }, 30);
   }
 }
 
 /**
- * Запрос дорожного маршрута через OSRM по территории Украины
+ * Показывает доступное тост-уведомление (Popover API с фолбэком)
  */
-async function fetchRoadRoute(fromCity, toCity) {
-  const cacheKey1 = `${fromCity.id}_${toCity.id}`;
-  const cacheKey2 = `${toCity.id}_${fromCity.id}`;
-  
-  if (PRESET_DISTANCES[cacheKey1]) {
-    state.distanceKm = PRESET_DISTANCES[cacheKey1];
-  } else if (PRESET_DISTANCES[cacheKey2]) {
-    state.distanceKm = PRESET_DISTANCES[cacheKey2];
-  } else {
-    state.distanceKm = calculateHaversineDistance(fromCity.lat, fromCity.lng, toCity.lat, toCity.lng);
+function showToast(message, durationMs = 3500) {
+  const toast = document.getElementById('app-toast');
+  const msgEl = document.getElementById('app-toast-message');
+  if (!toast || !msgEl) return;
+
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
   }
 
-  state.routeCoordinates = [
-    [fromCity.lat, fromCity.lng],
-    [toCity.lat, toCity.lng]
-  ];
+  lastFocusedBeforeToast = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  msgEl.textContent = message;
+
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+  if (supportsPopover) {
+    try {
+      if (!toast.matches(':popover-open')) {
+        toast.showPopover();
+      }
+    } catch (_) {
+      toast.classList.add('is-open');
+    }
+  } else {
+    toast.classList.add('is-open');
+  }
+
+  announceStatus(message);
+
+  const scheduleHide = () => {
+    toastTimer = setTimeout(() => {
+      if (toast.contains(document.activeElement)) {
+        scheduleHide();
+        return;
+      }
+      hideToast(false);
+    }, durationMs);
+  };
+  scheduleHide();
+}
+
+function hideToast(restoreFocus = true) {
+  const toast = document.getElementById('app-toast');
+  if (!toast) return;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+
+  const hadFocus = toast.contains(document.activeElement);
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+  if (supportsPopover) {
+    try {
+      if (toast.matches(':popover-open')) {
+        toast.hidePopover();
+      }
+    } catch (_) {
+      toast.classList.remove('is-open');
+    }
+  } else {
+    toast.classList.remove('is-open');
+  }
+
+  if (restoreFocus && hadFocus && lastFocusedBeforeToast && document.contains(lastFocusedBeforeToast)) {
+    lastFocusedBeforeToast.focus();
+  }
+}
+
+/**
+ * Получает актуальную среднюю цену ДТ по Украине через серверный эндпоинт (/api/fuel)
+ */
+async function fetchFuelPrice(forceRefresh = true) {
+  const btn = document.getElementById('btn-fetch-fuel');
+  const input = document.getElementById('fuel-price-input');
+  const errEl = document.getElementById('fuel-price-error');
+  const metaEl = document.getElementById('fuel-meta');
+  if (!input) return;
+
+  const origBtnHtml = btn ? btn.innerHTML : '';
+  if (btn && forceRefresh) {
+    btn.disabled = true;
+    btn.textContent = 'Загрузка…';
+  }
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = '';
+  }
+
+  try {
+    const endpoint = forceRefresh ? '/api/fuel?refresh=1' : '/api/fuel';
+    const resp = await fetch(endpoint, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const data = await resp.json();
+    const price = Number(data && data.price);
+    if (!Number.isFinite(price) || price < 20 || price > 300) {
+      throw new Error('Сервер вернул некорректную цену ДТ');
+    }
+
+    // При автоматической фоновой загрузке не перезаписываем ручную цену, если пришел лишь офлайн-резерв
+    if (forceRefresh || !data.fallback) {
+      state.dieselPricePerLiter = price;
+      input.value = price.toFixed(2);
+      state.fuelSourceName = data.sourceName || '';
+      state.fuelUpdatedAt = data.updatedAt || '';
+      updateDynamicRatesDisplay();
+      renderResults();
+    }
+
+    if (metaEl) {
+      const parts = [];
+      if (data.sourceName) parts.push(`Источник: ${data.sourceName}`);
+      if (data.updatedAt) parts.push(data.updatedAt);
+      if (data.cached && !data.stale) parts.push('кэш');
+      if (data.fallback) parts.push('резерв');
+      metaEl.textContent = parts.join(' · ') || 'Цена обновлена';
+    }
+
+    if (data.warning && errEl && forceRefresh) {
+      errEl.textContent = data.warning;
+      errEl.hidden = false;
+    } else if (forceRefresh) {
+      showToast(`Актуальная цена ДТ обновлена: ${price.toFixed(2)} ₴/л`);
+    }
+  } catch (err) {
+    console.warn('fetchFuelPrice error:', err);
+    if (forceRefresh && errEl) {
+      errEl.textContent = `Не удалось обновить цену ДТ: ${err.message}. Используется текущее значение.`;
+      errEl.hidden = false;
+    }
+  } finally {
+    if (btn && forceRefresh) {
+      btn.disabled = false;
+      btn.innerHTML = origBtnHtml;
+    }
+  }
+}
+
+/**
+ * Форматирует длительность маршрута в часах и минутах
+ */
+function formatDuration(seconds) {
+  if (!seconds || seconds < 60) return '';
+  const totalMin = Math.round(seconds / 60);
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return hours > 0 ? `~${hours} ч ${mins} мин` : `~${mins} мин`;
+}
+
+function getRouteCitiesList() {
+  const fromCity = findCity(state.cityFromId);
+  const toCity = findCity(state.cityToId);
+  const mids = state.waypoints.map(wp => findCity(wp.cityId));
+  return [fromCity, ...mids, toCity];
+}
+
+function estimateSegmentDistance(cityA, cityB) {
+  if (cityA.id === cityB.id) return 0;
+  const k1 = `${cityA.id}_${cityB.id}`;
+  const k2 = `${cityB.id}_${cityA.id}`;
+  if (PRESET_DISTANCES[k1]) return PRESET_DISTANCES[k1];
+  if (PRESET_DISTANCES[k2]) return PRESET_DISTANCES[k2];
+  return calculateHaversineDistance(cityA.lat, cityA.lng, cityB.lat, cityB.lng);
+}
+
+/**
+ * Запрос дорожного маршрута (2+ точек) через серверный эндпоинт OpenRouteService (/api/route)
+ */
+async function fetchRoadRoute() {
+  if (routeAbortController) {
+    routeAbortController.abort();
+  }
+  routeAbortController = new AbortController();
+  const currentController = routeAbortController;
+
+  const routeCities = getRouteCitiesList();
+  let estTotalKm = 0;
+  for (let i = 0; i < routeCities.length - 1; i += 1) {
+    estTotalKm += estimateSegmentDistance(routeCities[i], routeCities[i + 1]);
+  }
+  state.distanceKm = estTotalKm;
+  state.routeCoordinates = routeCities.map(c => [c.lat, c.lng]);
+  state.routeSource = 'fallback';
+  state.routeViaPalanka = false;
+  state.routeDurationSec = 0;
+  state.routeErrorMessage = '';
 
   state.isRouteLoading = true;
   renderRouteLoading(true);
+  updateRouteStatusUI();
 
   try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${fromCity.lng},${fromCity.lat};${toCity.lng},${toCity.lat}?overview=full&geometries=geojson`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4500);
-
-    const response = await fetch(url, { signal: controller.signal });
+    const timeoutMs = routeCities.length > 2 ? 20000 : 14000;
+    const timeoutId = setTimeout(() => currentController.abort(), timeoutMs);
+    const response = await fetch('/api/route', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({
+        waypoints: routeCities.map(c => [c.lng, c.lat]),
+        profile: 'driving-car'
+      }),
+      signal: currentController.signal
+    });
     clearTimeout(timeoutId);
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data && data.routes && data.routes.length > 0) {
-        const route = data.routes[0];
-        state.distanceKm = Math.round(route.distance / 1000);
-        if (route.geometry && route.geometry.coordinates) {
-          state.routeCoordinates = route.geometry.coordinates.map(pt => [pt[1], pt[0]]);
-        }
-      }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || `HTTP ${response.status}`);
+    }
+
+    if (typeof data.distanceKm === 'number' && Array.isArray(data.coordinates) && data.coordinates.length > 0) {
+      state.distanceKm = data.distanceKm;
+      state.routeCoordinates = data.coordinates;
+      state.routeSource = 'ors';
+      state.routeViaPalanka = Boolean(data.viaPalanka);
+      state.routeDurationSec = Number(data.durationSeconds || 0);
+      state.routeErrorMessage = '';
+    } else {
+      throw new Error('OpenRouteService вернул неполный ответ');
     }
   } catch (err) {
-    console.warn('OSRM routing offline fallback', err);
+    if (err.name === 'AbortError' && routeAbortController !== currentController) {
+      return;
+    }
+    state.routeSource = 'fallback';
+    state.routeErrorMessage = err.name === 'AbortError'
+      ? 'Превышено время ожидания ответа от маршрутизатора ORS.'
+      : err.message;
+    console.warn('ORS routing fallback:', err);
   } finally {
-    state.isRouteLoading = false;
-    renderRouteLoading(false);
-    updateMap();
-    renderResults();
+    if (routeAbortController === currentController) {
+      state.isRouteLoading = false;
+      renderRouteLoading(false);
+      updateRouteStatusUI();
+      updateMap();
+      renderResults();
+    }
+  }
+}
+
+function updateRouteStatusUI() {
+  const banner = document.getElementById('route-status-banner');
+  const bannerText = document.getElementById('route-status-text');
+  const headerChip = document.getElementById('header-route-chip');
+  const headerLabel = document.getElementById('header-route-label');
+  const durationEl = document.getElementById('display-duration');
+
+  if (durationEl) {
+    const durStr = state.routeSource === 'ors' ? formatDuration(state.routeDurationSec) : '';
+    durationEl.textContent = durStr;
+    durationEl.hidden = !durStr;
+  }
+
+  if (!banner || !bannerText) return;
+
+  if (state.isRouteLoading) {
+    banner.className = 'route-banner route-banner--info';
+    bannerText.textContent = 'Запрос дорожного маршрута через OpenRouteService строго по территории Украины…';
+    return;
+  }
+
+  if (state.routeSource === 'ors') {
+    banner.className = 'route-banner route-banner--ok';
+    bannerText.textContent = state.routeViaPalanka
+      ? 'Маршрут ORS построен строго по Украине с транзитом по трассе М15 через участок Паланки.'
+      : 'Маршрут ORS построен строго по территории Украины без пересечения внешних границ.';
+    if (headerChip && headerLabel) {
+      headerChip.className = 'header-chip header-chip--route';
+      headerLabel.textContent = state.routeViaPalanka ? 'ORS · М15 Паланка' : 'ORS · Украина';
+    }
+  } else {
+    banner.className = 'route-banner route-banner--warn';
+    const reason = state.routeErrorMessage ? `${state.routeErrorMessage} ` : '';
+    bannerText.textContent = `${reason}Показана расчетная оценка расстояния (прямая линия на карте).`;
+    if (headerChip && headerLabel) {
+      headerChip.className = 'header-chip header-chip--warn';
+      headerLabel.textContent = 'Оценка · Фолбэк';
+    }
   }
 }
 
@@ -688,7 +1028,36 @@ function renderRouteLoading(isLoading) {
 }
 
 /**
- * Инициализация интерактивной карты Leaflet
+ * Переключает базовый слой тайлов карты (OSM / Esri, без Carto)
+ */
+function setBaseTileLayer(styleKey) {
+  if (!map || typeof L === 'undefined') return;
+  const spec = TILE_LAYERS[styleKey] || TILE_LAYERS.osm;
+  state.activeTileStyle = styleKey in TILE_LAYERS ? styleKey : 'osm';
+  tileErrorCount = 0;
+
+  if (baseTileLayer) {
+    map.removeLayer(baseTileLayer);
+  }
+
+  baseTileLayer = L.tileLayer(spec.url, spec.options);
+  baseTileLayer.on('tileerror', () => {
+    tileErrorCount += 1;
+    if (state.activeTileStyle === 'osm' && tileErrorCount >= 4) {
+      setBaseTileLayer('esri');
+    }
+  });
+  baseTileLayer.addTo(map);
+
+  document.querySelectorAll('.layer-btn').forEach(btn => {
+    const isActive = btn.dataset.tile === state.activeTileStyle;
+    btn.classList.toggle('is-active', isActive);
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  });
+}
+
+/**
+ * Инициализация интерактивной карты Leaflet (тайлы OpenStreetMap без API-ключа)
  */
 function initMap() {
   const mapElement = document.getElementById('map');
@@ -700,38 +1069,36 @@ function initMap() {
     zoomControl: true
   });
 
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-    subdomains: 'abcd',
-    maxZoom: 19
-  }).addTo(map);
-
+  setBaseTileLayer(state.activeTileStyle);
   updateMap();
 }
 
 /**
- * Обновление маркеров и полилинии маршрута на карте
+ * Обновление маркеров (А, 1..N, Б) и полилинии маршрута на карте
  */
 function updateMap() {
   if (!map || typeof L === 'undefined') return;
 
   const fromCity = findCity(state.cityFromId);
   const toCity = findCity(state.cityToId);
+  const midCities = state.waypoints.map(wp => findCity(wp.cityId));
 
   if (routeLayer) map.removeLayer(routeLayer);
   if (startMarker) map.removeLayer(startMarker);
   if (endMarker) map.removeLayer(endMarker);
+  waypointMarkers.forEach(m => map.removeLayer(m));
+  waypointMarkers = [];
 
   const startIcon = L.divIcon({
     className: 'custom-map-marker',
-    html: `<div class="w-8 h-8 bg-emerald-600 text-white rounded-full flex items-center justify-center shadow-lg font-bold border-2 border-white ring-2 ring-emerald-300 transform -translate-x-1/2 -translate-y-1/2 text-xs">А</div>`,
+    html: '<div class="map-pin map-pin--start">А</div>',
     iconSize: [32, 32],
     iconAnchor: [16, 16]
   });
 
   const endIcon = L.divIcon({
     className: 'custom-map-marker',
-    html: `<div class="w-8 h-8 bg-blue-600 text-white rounded-full flex items-center justify-center shadow-lg font-bold border-2 border-white ring-2 ring-blue-300 transform -translate-x-1/2 -translate-y-1/2 text-xs">Б</div>`,
+    html: '<div class="map-pin map-pin--end">Б</div>',
     iconSize: [32, 32],
     iconAnchor: [16, 16]
   });
@@ -740,33 +1107,205 @@ function updateMap() {
     .bindPopup(`<b>Отправление:</b> ${fromCity.name}`)
     .addTo(map);
 
+  midCities.forEach((city, idx) => {
+    const wpIcon = L.divIcon({
+      className: 'custom-map-marker',
+      html: `<div class="map-pin map-pin--waypoint">${idx + 1}</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
+    const wpMarker = L.marker([city.lat, city.lng], { icon: wpIcon })
+      .bindPopup(`<b>Точка ${idx + 1} (догруз / выгрузка):</b> ${city.name}`)
+      .addTo(map);
+    waypointMarkers.push(wpMarker);
+  });
+
   endMarker = L.marker([toCity.lat, toCity.lng], { icon: endIcon })
     .bindPopup(`<b>Назначение:</b> ${toCity.name}`)
     .addTo(map);
 
   const coords = state.routeCoordinates || [
     [fromCity.lat, fromCity.lng],
+    ...midCities.map(c => [c.lat, c.lng]),
     [toCity.lat, toCity.lng]
   ];
 
+  const isRealRoute = state.routeSource === 'ors' && coords.length > 2;
   routeLayer = L.polyline(coords, {
-    color: '#2563eb',
-    weight: 5,
-    opacity: 0.85,
+    color: isRealRoute ? '#1d4ed8' : '#d97706',
+    weight: isRealRoute ? 5 : 3,
+    opacity: isRealRoute ? 0.88 : 0.75,
+    dashArray: isRealRoute ? null : '8 8',
     lineJoin: 'round'
   }).addTo(map);
 
-  const bounds = L.latLngBounds(coords);
-  map.fitBounds(bounds, { padding: [50, 50], maxZoom: 12 });
+  const allPointsForBounds = [
+    ...coords,
+    [fromCity.lat, fromCity.lng],
+    ...midCities.map(c => [c.lat, c.lng]),
+    [toCity.lat, toCity.lng]
+  ];
+  const bounds = L.latLngBounds(allPointsForBounds);
+  map.fitBounds(bounds, { padding: [44, 44], maxZoom: 12 });
+}
+
+/**
+ * Возвращает спецификацию предупреждения для модального окна или null
+ */
+function getActiveWarningSpec() {
+  if (state.cargoMode === 'pallets') {
+    const pm = getPalletMetrics();
+    if (pm.totalTon > 22.0 || pm.count > 33) {
+      return {
+        key: 'pallets_overload',
+        tone: 'danger',
+        title: 'Превышен лимит одной еврофуры',
+        text: 'Количество паллет (более 33 шт.) или общий вес груза (более 22 т) превышает вместимость одной стандартной еврофуры. Для такой перевозки потребуется несколько машин или спецтранспорт.'
+      };
+    }
+    if (pm.count <= 2) {
+      return {
+        key: 'pallets_novaposhta',
+        tone: 'amber',
+        title: 'Рекомендация: паллетная доставка «Нова Пошта»',
+        text: 'Для 1–2 европаллет обычно дешевле и быстрее воспользоваться паллетной доставкой «Новой Почты», чем заказывать отдельную машину.'
+      };
+    }
+    return null;
+  }
+
+  if (state.cargoMode === 'combined') {
+    const cm = getCombinedMetrics();
+    if (cm.totalTon > 22.0 || cm.totalLoadingLengthM > 13.6 || cm.palletCount > 33 || state.widthMm > 2400 || state.heightMm > 2400) {
+      return {
+        key: 'combined_overload',
+        tone: 'danger',
+        title: 'Превышен лимит одной еврофуры',
+        text: 'Суммарный вес (> 22 т), погрузочная длина (> 13.6 м), габариты или число паллет (> 33 шт.) превышают вместимость одной стандартной еврофуры. Потребуется несколько машин или спецтранспорт.'
+      };
+    }
+    return null;
+  }
+
+  if (checkOversized(state.weightTon, state.lengthMm, state.widthMm, state.heightMm)) {
+    return {
+      key: 'standard_overload',
+      tone: 'danger',
+      title: 'Превышен лимит одной еврофуры',
+      text: 'Параметры груза превышают лимиты одной еврофуры (вес до 22 т, длина до 13.6 м, ширина и высота до 2.4 м). Потребуется несколько машин или негабаритный спецтранспорт.'
+    };
+  }
+
+  if (state.weightTon < 1.0) {
+    return {
+      key: 'standard_consolidated',
+      tone: 'amber',
+      title: 'Рекомендация: отправка догрузом',
+      text: 'Этот груз выгоднее отправить догрузом, отдельная машина может быть нерентабельна.'
+    };
+  }
+
+  return null;
+}
+
+const WARNING_ICONS = {
+  amber: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  danger: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>'
+};
+
+function openWarningModal(spec) {
+  const dialog = document.getElementById('warning-modal');
+  const titleEl = document.getElementById('warning-modal-title');
+  const textEl = document.getElementById('warning-modal-text');
+  const iconEl = document.getElementById('warning-modal-icon');
+  if (!dialog || !titleEl || !textEl || !iconEl) return;
+
+  dialog.classList.remove('warning-dialog--amber', 'warning-dialog--danger');
+  dialog.classList.add(spec.tone === 'danger' ? 'warning-dialog--danger' : 'warning-dialog--amber');
+  iconEl.innerHTML = WARNING_ICONS[spec.tone] || WARNING_ICONS.amber;
+  titleEl.textContent = spec.title;
+  textEl.textContent = spec.text;
+
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+/**
+ * Оценивает необходимость показа модального предупреждения с защитой от повторного спама
+ */
+function evaluateWarningModal(timing = 'none') {
+  if (timing === 'none') return;
+
+  if (warningModalTimer) {
+    clearTimeout(warningModalTimer);
+    warningModalTimer = null;
+  }
+
+  const spec = getActiveWarningSpec();
+  if (!spec) {
+    state.activeWarningKey = null;
+    state.dismissedWarningKey = null;
+    return;
+  }
+
+  state.activeWarningKey = spec.key;
+  if (spec.key === state.dismissedWarningKey) {
+    return;
+  }
+
+  const delayMs = timing === 'immediate' ? 0 : 550;
+  warningModalTimer = setTimeout(() => {
+    warningModalTimer = null;
+    const latest = getActiveWarningSpec();
+    if (!latest || latest.key !== spec.key || latest.key === state.dismissedWarningKey) {
+      return;
+    }
+    state.activeWarningKey = latest.key;
+    openWarningModal(latest);
+  }, delayMs);
 }
 
 /**
  * Отрисовка всех результатов в DOM
  */
-function renderResults() {
+function renderResults(modalTiming = 'none') {
   const fromCity = findCity(state.cityFromId);
   const toCity = findCity(state.cityToId);
+  const midCities = state.waypoints.map(wp => findCity(wp.cityId));
   const calc = calculateCost();
+  const isPallets = state.cargoMode === 'pallets';
+  const isCombined = state.cargoMode === 'combined';
+  const pm = (isPallets || isCombined) ? getPalletMetrics() : null;
+  const cm = isCombined ? getCombinedMetrics() : null;
+
+  // Обновляем резюме в блоке паллет
+  if (isPallets && pm) {
+    const elPalletWeight = document.getElementById('pallet-total-weight');
+    const elPalletArea = document.getElementById('pallet-area-ldm');
+    if (elPalletWeight) {
+      elPalletWeight.textContent = `${pm.totalTon.toFixed(2)} т (${Math.round(pm.totalKg).toLocaleString('ru-RU')} кг)`;
+    }
+    if (elPalletArea) {
+      elPalletArea.textContent = `${pm.areaM2.toFixed(2)} м² · ${pm.ldm.toFixed(1)} LDM`;
+    }
+  }
+
+  // Обновляем сводку в комбинированном режиме
+  if (isCombined && cm) {
+    const elCombWeight = document.getElementById('combined-total-weight');
+    const elCombLen = document.getElementById('combined-total-length');
+    const elCombPallets = document.getElementById('combined-pallets-count');
+    if (elCombWeight) {
+      elCombWeight.textContent = `${cm.totalTon.toFixed(2)} т (${cm.totalKg.toLocaleString('ru-RU')} кг)`;
+    }
+    if (elCombLen) {
+      elCombLen.textContent = `${cm.totalLoadingLengthM.toFixed(2)} м`;
+    }
+    if (elCombPallets) {
+      elCombPallets.textContent = `${cm.palletCount} шт.`;
+    }
+  }
 
   // Стоимость
   const elPriceWithVat = document.getElementById('res-price-with-vat');
@@ -774,57 +1313,156 @@ function renderResults() {
   if (elPriceWithVat) elPriceWithVat.textContent = calc.priceWithVat.toLocaleString('ru-RU');
   if (elPriceWithoutVat) elPriceWithoutVat.textContent = calc.priceWithoutVat.toLocaleString('ru-RU');
 
+  // Пометка о минимальной ставке (100 км)
+  const elMinRateNote = document.getElementById('res-min-rate-note');
+  if (elMinRateNote) {
+    elMinRateNote.hidden = !calc.isMinDistanceApplied;
+    if (calc.isMinDistanceApplied) {
+      elMinRateNote.textContent = `Применена минимальная ставка (100 км вместо ${calc.actualKm} км)`;
+    }
+  }
+
   // Детализация
   const elRouteTitle = document.getElementById('res-route-title');
   const elDistance = document.getElementById('res-distance');
   const elDisplayDist = document.getElementById('display-dist-km');
+  const elWaypointsRow = document.getElementById('res-waypoints-row');
+  const elWaypointsList = document.getElementById('res-waypoints-list');
+  const elExtraStopsRow = document.getElementById('res-extra-stops-row');
+  const elExtraStopsCount = document.getElementById('res-extra-stops-count');
+  const elExtraStopsCost = document.getElementById('res-extra-stops-cost');
+  const elPalletsRow = document.getElementById('res-pallets-row');
+  const elPalletsInfo = document.getElementById('res-pallets-info');
   const elWeight = document.getElementById('res-weight');
+  const elDimensionsLabel = document.getElementById('res-dimensions-label');
   const elDimensions = document.getElementById('res-dimensions');
   const elVehicleName = document.getElementById('res-vehicle-name');
   const elVehicleBadge = document.getElementById('res-vehicle-badge');
   const elRate = document.getElementById('res-rate');
   const elFormula = document.getElementById('res-formula');
+  const elLegendWaypoints = document.getElementById('legend-waypoints-item');
 
-  if (elRouteTitle) elRouteTitle.textContent = `${fromCity.name.split(' (')[0]} → ${toCity.name.split(' (')[0]}`;
-  if (elDistance) elDistance.textContent = `${calc.dist} км`;
-  if (elDisplayDist) elDisplayDist.textContent = `${calc.dist} км`;
-  if (elWeight) elWeight.textContent = `${state.weightTon.toFixed(2)} т (${Math.round(state.weightTon * 1000)} кг)`;
-  if (elDimensions) elDimensions.textContent = `${state.lengthMm} × ${state.widthMm} × ${state.heightMm} мм`;
+  const shortName = (city) => city.name.split(' (')[0];
+  if (elRouteTitle) {
+    if (midCities.length === 0) {
+      elRouteTitle.textContent = `${shortName(fromCity)} → ${shortName(toCity)}`;
+    } else if (midCities.length <= 2) {
+      elRouteTitle.textContent = [fromCity, ...midCities, toCity].map(shortName).join(' → ');
+    } else {
+      elRouteTitle.textContent = `${shortName(fromCity)} → … (+${midCities.length}) → ${shortName(toCity)}`;
+    }
+  }
+
+  if (elDistance) {
+    elDistance.textContent = calc.isMinDistanceApplied
+      ? `${calc.actualKm} км (расчет: ${calc.billableKm} км мин.)`
+      : `${calc.actualKm} км`;
+  }
+  if (elDisplayDist) elDisplayDist.textContent = `${calc.actualKm} км`;
+
+  if (elLegendWaypoints) elLegendWaypoints.hidden = midCities.length === 0;
+
+  if (elWaypointsRow && elWaypointsList) {
+    elWaypointsRow.hidden = midCities.length === 0;
+    if (midCities.length > 0) {
+      elWaypointsList.textContent = midCities.map((c, idx) => `${idx + 1}. ${shortName(c)}`).join(' · ');
+    }
+  }
+
+  if (elExtraStopsRow && elExtraStopsCount && elExtraStopsCost) {
+    elExtraStopsRow.hidden = calc.extraStopsCount === 0;
+    if (calc.extraStopsCount > 0) {
+      elExtraStopsCount.textContent = `${calc.extraStopsCount} × 1 300 ₴`;
+      elExtraStopsCost.textContent = `+${calc.extraStopsFeeWithVat.toLocaleString('ru-RU')} ₴`;
+    }
+  }
+
+  if (elPalletsRow && elPalletsInfo) {
+    elPalletsRow.hidden = !(isPallets || isCombined);
+    if ((isPallets || isCombined) && pm) {
+      elPalletsInfo.textContent = `${pm.count} шт. × ${pm.weightKg} кг`;
+    }
+  }
+
+  if (elWeight) {
+    elWeight.textContent = `${calc.effectiveWeightTon.toFixed(2)} т (${Math.round(calc.effectiveWeightTon * 1000).toLocaleString('ru-RU')} кг)`;
+  }
+
+  if (elDimensionsLabel && elDimensions) {
+    if (isCombined && cm) {
+      elDimensionsLabel.textContent = 'Погрузочная длина / габариты';
+      elDimensions.textContent = `${cm.totalLoadingLengthM.toFixed(2)} м (${state.lengthMm}×${state.widthMm}×${state.heightMm} мм + ${cm.palletCount} пал.)`;
+    } else if (isPallets && pm) {
+      elDimensionsLabel.textContent = 'Занимаемая площадь';
+      elDimensions.textContent = `${pm.areaM2.toFixed(2)} м² (${pm.ldm.toFixed(1)} LDM)`;
+    } else {
+      elDimensionsLabel.textContent = 'Габариты (Д × Ш × В)';
+      elDimensions.textContent = `${state.lengthMm} × ${state.widthMm} × ${state.heightMm} мм`;
+    }
+  }
+
   if (elVehicleName) elVehicleName.textContent = calc.vehicle.name;
   if (elVehicleBadge) elVehicleBadge.textContent = calc.vehicle.shortName;
-  if (elRate) elRate.textContent = `${calc.rate} грн / км (за авто)`;
+  if (elRate) elRate.textContent = `${calc.rate.toFixed(2)} грн / км (за авто)`;
 
   if (elFormula) {
+    const distPart = calc.isMinDistanceApplied
+      ? `${calc.billableKm} км (мин. вместо ${calc.actualKm} км)`
+      : `${calc.billableKm} км`;
+    const stopsPart = calc.extraStopsCount > 0
+      ? ` + ${calc.extraStopsCount} × ${EXTRA_STOP_FEE_WITH_VAT.toLocaleString('ru-RU')} ₴ (догруз)`
+      : '';
     elFormula.innerHTML = `
-      <span>${calc.dist} км × ${calc.rate} ₴/км = </span>
-      <b class="text-emerald-700">${calc.priceWithVat.toLocaleString('ru-RU')} ₴ (с НДС)</b>
-      <span class="text-slate-400"> | без НДС: </span>
-      <b class="text-slate-700">${calc.priceWithoutVat.toLocaleString('ru-RU')} ₴</b>
+      <span>${distPart} × ${calc.rate.toFixed(2)} ₴/км${stopsPart} = </span>
+      <strong class="formula-accent">${calc.priceWithVat.toLocaleString('ru-RU')} ₴ (с НДС)</strong>
+      <span class="formula-muted"> | без НДС: </span>
+      <strong>${calc.priceWithoutVat.toLocaleString('ru-RU')} ₴</strong>
     `;
   }
 
-  // Большое заметное предупреждение про вес < 1т
-  const elPostal = document.getElementById('postal-recommendation');
-  if (elPostal) {
-    elPostal.style.display = calc.isLowWeight ? 'flex' : 'none';
+  // Индикатор загрузки выбранного авто по весу (и паллетоместам в паллетном/комбинированном режиме)
+  const fitPctEl = document.getElementById('fit-weight-pct');
+  const fitBarEl = document.getElementById('fit-weight-bar');
+  if (fitPctEl && fitBarEl) {
+    const rawPct = Math.round((calc.effectiveWeightTon / calc.vehicle.maxWeightTon) * 100);
+    const barWidth = Math.min(100, Math.max(2, rawPct));
+    fitPctEl.textContent = `${rawPct}% (из ${calc.vehicle.maxWeightTon} т)`;
+    fitBarEl.style.width = `${barWidth}%`;
+    fitBarEl.classList.toggle('is-warn', rawPct >= 85 && rawPct <= 100);
+    fitBarEl.classList.toggle('is-over', rawPct > 100);
   }
 
-  // Предупреждение о негабарите
-  const elOversized = document.getElementById('oversized-warning');
-  if (elOversized) {
-    elOversized.style.display = calc.isOversized ? 'flex' : 'none';
+  const fitPalletsGroup = document.getElementById('fit-pallets-group');
+  const fitPalletsPct = document.getElementById('fit-pallets-pct');
+  const fitPalletsBar = document.getElementById('fit-pallets-bar');
+  if (fitPalletsGroup && fitPalletsPct && fitPalletsBar) {
+    const showPalletBar = isPallets || isCombined;
+    fitPalletsGroup.hidden = !showPalletBar;
+    if (showPalletBar && pm) {
+      const palletPct = Math.round((pm.count / calc.vehicle.maxPallets) * 100);
+      const palletWidth = Math.min(100, Math.max(3, palletPct));
+      fitPalletsPct.textContent = `${pm.count} из ${calc.vehicle.maxPallets} паллет (${palletPct}%)`;
+      fitPalletsBar.style.width = `${palletWidth}%`;
+      fitPalletsBar.classList.toggle('is-warn', palletPct >= 85 && palletPct <= 100);
+      fitPalletsBar.classList.toggle('is-over', palletPct > 100);
+    }
   }
+
+  // Подсветка активной строки в таблице тарифов
+  document.querySelectorAll('.tariff-table tbody tr[data-vehicle]').forEach(row => {
+    row.classList.toggle('is-active-row', row.dataset.vehicle === state.selectedVehicleId);
+  });
 
   // Индикатор автоподбора / ручного выбора
   const elRecBadge = document.getElementById('vehicle-recommendation-badge');
   const elResetAutoBtn = document.getElementById('btn-reset-auto-vehicle');
   if (elRecBadge && elResetAutoBtn) {
     if (state.isManualVehicleOverride) {
-      elRecBadge.className = 'inline-flex items-center text-[10px] font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300';
+      elRecBadge.className = 'status-pill status-pill--manual';
       elRecBadge.textContent = 'Выбрано вручную';
       elResetAutoBtn.style.display = 'inline-block';
     } else {
-      elRecBadge.className = 'inline-flex items-center text-[10px] font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-200';
+      elRecBadge.className = 'status-pill status-pill--auto';
       elRecBadge.textContent = 'Автоподбор активен';
       elResetAutoBtn.style.display = 'none';
     }
@@ -835,6 +1473,8 @@ function renderResults() {
   if (vehicleSelect && vehicleSelect.value !== state.selectedVehicleId) {
     vehicleSelect.value = state.selectedVehicleId;
   }
+
+  evaluateWarningModal(modalTiming);
 }
 
 /**
@@ -895,14 +1535,211 @@ function populateCitySelect(type, regionId, selectCityId = null) {
 }
 
 /**
- * Автоматический подбор авто при изменении массы/габаритов
+ * Автоматический подбор авто при изменении параметров груза
  */
 function updateAutoVehicle() {
-  const recId = autoRecommendVehicle(state.weightTon, state.lengthMm, state.widthMm, state.heightMm);
+  let recId;
+  if (state.cargoMode === 'pallets') {
+    recId = autoRecommendVehicleForPallets(getEffectiveWeightTon(), state.palletCount);
+  } else if (state.cargoMode === 'combined') {
+    const cm = getCombinedMetrics();
+    recId = autoRecommendVehicleForCombined(
+      cm.totalTon,
+      cm.totalLoadingLengthM,
+      state.widthMm,
+      state.heightMm,
+      cm.palletCount
+    );
+  } else {
+    recId = autoRecommendVehicle(state.weightTon, state.lengthMm, state.widthMm, state.heightMm);
+  }
   state.recommendedVehicleId = recId;
   if (!state.isManualVehicleOverride) {
     state.selectedVehicleId = recId;
   }
+}
+
+/**
+ * Переключение режима «Обычный груз» / «Европаллеты» / «Комбинированный»
+ */
+function switchCargoMode(mode) {
+  const allowed = ['standard', 'pallets', 'combined'];
+  const nextMode = allowed.includes(mode) ? mode : 'standard';
+  if (state.cargoMode === nextMode) return;
+
+  state.cargoMode = nextMode;
+  state.dismissedWarningKey = null;
+
+  const tabpanel = document.getElementById('cargo-tabpanel');
+  const standardTab = document.getElementById('tab-cargo-standard');
+  const palletsTab = document.getElementById('tab-cargo-pallets');
+  const combinedTab = document.getElementById('tab-cargo-combined');
+  const standardPanel = document.getElementById('panel-cargo-standard');
+  const palletsPanel = document.getElementById('panel-cargo-pallets');
+  const palletSummary = document.getElementById('pallet-summary');
+  const combinedSummary = document.getElementById('combined-summary');
+  const noteEl = document.getElementById('vehicle-capacity-note');
+
+  const tabMap = {
+    standard: standardTab,
+    pallets: palletsTab,
+    combined: combinedTab
+  };
+  Object.entries(tabMap).forEach(([key, tabEl]) => {
+    if (!tabEl) return;
+    const selected = key === nextMode;
+    tabEl.setAttribute('aria-selected', selected ? 'true' : 'false');
+    tabEl.tabIndex = selected ? 0 : -1;
+  });
+
+  if (tabpanel && tabMap[nextMode]) {
+    tabpanel.setAttribute('aria-labelledby', tabMap[nextMode].id);
+  }
+
+  if (standardPanel) standardPanel.hidden = nextMode === 'pallets';
+  if (palletsPanel) palletsPanel.hidden = nextMode === 'standard';
+  if (palletSummary) palletSummary.hidden = nextMode !== 'pallets';
+  if (combinedSummary) combinedSummary.hidden = nextMode !== 'combined';
+
+  if (noteEl) {
+    if (nextMode === 'pallets') {
+      noteEl.textContent = 'Автоподбор выбирает минимально достаточный транспорт одновременно по суммарному весу и количеству паллетомест.';
+    } else if (nextMode === 'combined') {
+      noteEl.textContent = 'Автоподбор учитывает суммарный вес, погрузочную длину (груз + 0.4 м/паллету), ширину, высоту и паллетоместа.';
+    } else {
+      noteEl.textContent = 'Автоподбор выбирает минимально достаточный транспорт одновременно по массе и всем габаритам.';
+    }
+  }
+
+  updateAutoVehicle();
+  renderResults('immediate');
+}
+
+/**
+ * Рендерит список промежуточных точек (догруз / доп. выгрузка) с каскадом Область -> Город
+ */
+function renderWaypoints() {
+  const container = document.getElementById('waypoints-list');
+  if (!container) return;
+  container.innerHTML = '';
+
+  state.waypoints.forEach((wp, index) => {
+    const reg = UKRAINE_REGIONS.find(r => r.id === wp.regionId) || UKRAINE_REGIONS[0];
+    wp.regionId = reg.id;
+    if (!reg.cities.some(c => c.id === wp.cityId)) {
+      wp.cityId = reg.cities[0].id;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'waypoint-card';
+    card.dataset.uid = String(wp.uid);
+
+    const head = document.createElement('div');
+    head.className = 'waypoint-head';
+
+    const title = document.createElement('span');
+    title.className = 'waypoint-title';
+    title.innerHTML = `<span class="legend-dot legend-dot--waypoint" aria-hidden="true"></span> Точка ${index + 1} (догруз +1 300 ₴)`;
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'waypoint-remove-btn';
+    removeBtn.setAttribute('aria-label', `Удалить промежуточную точку ${index + 1}`);
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', () => removeWaypoint(wp.uid));
+
+    head.appendChild(title);
+    head.appendChild(removeBtn);
+
+    const pair = document.createElement('div');
+    pair.className = 'field-pair';
+
+    const regField = document.createElement('div');
+    regField.className = 'field';
+    const regId = `wp-region-${wp.uid}`;
+    const regLabel = document.createElement('label');
+    regLabel.setAttribute('for', regId);
+    regLabel.textContent = 'Область';
+    const regSelect = document.createElement('select');
+    regSelect.id = regId;
+    regSelect.name = `wp_region_${wp.uid}`;
+    regSelect.className = 'control';
+    UKRAINE_REGIONS.forEach(r => {
+      const opt = document.createElement('option');
+      opt.value = r.id;
+      opt.textContent = r.name;
+      if (r.id === wp.regionId) opt.selected = true;
+      regSelect.appendChild(opt);
+    });
+
+    const cityField = document.createElement('div');
+    cityField.className = 'field';
+    const cityId = `wp-city-${wp.uid}`;
+    const cityLabel = document.createElement('label');
+    cityLabel.setAttribute('for', cityId);
+    cityLabel.textContent = 'Город / райцентр';
+    const citySelect = document.createElement('select');
+    citySelect.id = cityId;
+    citySelect.name = `wp_city_${wp.uid}`;
+    citySelect.className = 'control control--strong';
+
+    const fillWpCities = (targetRegId, selectedCityId) => {
+      const foundReg = UKRAINE_REGIONS.find(r => r.id === targetRegId) || UKRAINE_REGIONS[0];
+      citySelect.innerHTML = '';
+      foundReg.cities.forEach((c, idx) => {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = c.name;
+        if ((selectedCityId && c.id === selectedCityId) || (!selectedCityId && idx === 0)) {
+          opt.selected = true;
+        }
+        citySelect.appendChild(opt);
+      });
+      wp.cityId = citySelect.value;
+    };
+
+    fillWpCities(wp.regionId, wp.cityId);
+
+    regSelect.addEventListener('change', (e) => {
+      wp.regionId = e.target.value;
+      fillWpCities(wp.regionId, null);
+      fetchRoadRoute();
+    });
+
+    citySelect.addEventListener('change', (e) => {
+      wp.cityId = e.target.value;
+      fetchRoadRoute();
+    });
+
+    regField.appendChild(regLabel);
+    regField.appendChild(regSelect);
+    cityField.appendChild(cityLabel);
+    cityField.appendChild(citySelect);
+
+    pair.appendChild(regField);
+    pair.appendChild(cityField);
+
+    card.appendChild(head);
+    card.appendChild(pair);
+    container.appendChild(card);
+  });
+}
+
+function addWaypoint() {
+  const defaultReg = UKRAINE_REGIONS.find(r => r.id === 'vinnytsia-reg') || UKRAINE_REGIONS[0];
+  state.waypoints.push({
+    uid: nextWaypointUid++,
+    regionId: defaultReg.id,
+    cityId: defaultReg.cities[0].id
+  });
+  renderWaypoints();
+  fetchRoadRoute();
+}
+
+function removeWaypoint(uid) {
+  state.waypoints = state.waypoints.filter(wp => wp.uid !== uid);
+  renderWaypoints();
+  fetchRoadRoute();
 }
 
 /**
@@ -916,6 +1753,7 @@ function swapLocations() {
   state.cityFromId = state.cityToId;
   state.regionToId = tempReg;
   state.cityToId = tempCity;
+  state.waypoints.reverse();
 
   const regFrom = document.getElementById('select-region-from');
   const regTo = document.getElementById('select-region-to');
@@ -924,10 +1762,9 @@ function swapLocations() {
 
   populateCitySelect('from', state.regionFromId, state.cityFromId);
   populateCitySelect('to', state.regionToId, state.cityToId);
+  renderWaypoints();
 
-  const fromCity = findCity(state.cityFromId);
-  const toCity = findCity(state.cityToId);
-  fetchRoadRoute(fromCity, toCity);
+  fetchRoadRoute();
 }
 
 /**
@@ -936,15 +1773,44 @@ function swapLocations() {
 function copyCalculation() {
   const fromCity = findCity(state.cityFromId);
   const toCity = findCity(state.cityToId);
+  const midCities = state.waypoints.map(wp => findCity(wp.cityId));
   const calc = calculateCost();
+  const isPallets = state.cargoMode === 'pallets';
+  const isCombined = state.cargoMode === 'combined';
+  const pm = (isPallets || isCombined) ? getPalletMetrics() : null;
+  const cm = isCombined ? getCombinedMetrics() : null;
 
-  const text = `📦 РАСЧЕТ СТОИМОСТИ ДОСТАВКИ ПО УКРАИНЕ
-Маршрут: ${fromCity.name} → ${toCity.name}
-Расстояние: ${calc.dist} км
-Вес груза: ${state.weightTon.toFixed(2)} т (${Math.round(state.weightTon * 1000)} кг)
-Габариты (Д×Ш×В): ${state.lengthMm} × ${state.widthMm} × ${state.heightMm} мм
+  let cargoLines;
+  if (isCombined && cm) {
+    cargoLines = `Тип загрузки: Комбинированный (обычный груз + европаллеты)
+Обычный груз: ${state.weightTon.toFixed(2)} т, габариты ${state.lengthMm} × ${state.widthMm} × ${state.heightMm} мм
+Европаллеты (1200×800): ${cm.palletCount} шт. (вес 1 паллеты: ${cm.palletWeightKg} кг)
+Общий вес груза: ${cm.totalTon.toFixed(2)} т (${cm.totalKg.toLocaleString('ru-RU')} кг)
+Общая погрузочная длина: ${cm.totalLoadingLengthM.toFixed(2)} м`;
+  } else if (isPallets && pm) {
+    cargoLines = `Тип загрузки: Европаллеты (1200×800)
+Количество паллет: ${pm.count} шт. (вес 1 паллеты: ${pm.weightKg} кг)
+Общий вес груза: ${pm.totalTon.toFixed(2)} т (${Math.round(pm.totalKg).toLocaleString('ru-RU')} кг)
+Занимаемая площадь: ${pm.areaM2.toFixed(2)} м² (${pm.ldm.toFixed(1)} LDM)`;
+  } else {
+    cargoLines = `Вес груза: ${state.weightTon.toFixed(2)} т (${Math.round(state.weightTon * 1000)} кг)
+Габариты (Д×Ш×В): ${state.lengthMm} × ${state.widthMm} × ${state.heightMm} мм`;
+  }
+
+  const routeChain = [fromCity, ...midCities, toCity].map(c => c.name).join(' → ');
+  const midLines = midCities.length > 0
+    ? `\nПромежуточные точки (${midCities.length} шт.): ${midCities.map((c, idx) => `${idx + 1}. ${c.name}`).join('; ')}\nДоплата за догруз / доп. выгрузку: +${calc.extraStopsFeeWithVat.toLocaleString('ru-RU')} грн (с НДС)`
+    : '';
+  const minLine = calc.isMinDistanceApplied
+    ? `\nПримечание: применена минимальная ставка (100 км вместо ${calc.actualKm} км)`
+    : '';
+
+  const text = `РАСЧЕТ СТОИМОСТИ ДОСТАВКИ ПО УКРАИНЕ
+Маршрут: ${routeChain}
+Расстояние: ${calc.actualKm} км${minLine}${midLines}
+${cargoLines}
 Транспорт: ${calc.vehicle.name}
-Тариф за автомобиль: ${calc.rate} грн / км (с НДС)
+Тариф за автомобиль: ${calc.rate.toFixed(2)} грн / км (с НДС)
 
 ИТОГО К ОПЛАТЕ:
 • Стоимость С НДС (20%): ${calc.priceWithVat.toLocaleString('ru-RU')} грн
@@ -954,20 +1820,71 @@ function copyCalculation() {
     const btn = document.getElementById('btn-copy');
     if (btn) {
       const orig = btn.innerHTML;
-      btn.innerHTML = `<span>✓</span> Скопировано!`;
-      btn.classList.add('bg-emerald-600', 'text-white');
+      btn.textContent = '✓ Скопировано!';
+      btn.classList.add('is-copied');
       setTimeout(() => {
         btn.innerHTML = orig;
-        btn.classList.remove('bg-emerald-600', 'text-white');
+        btn.classList.remove('is-copied');
       }, 2000);
     }
-  }).catch(() => alert(text));
+    showToast('Расчет скопирован в буфер обмена');
+  }).catch(() => {
+    showToast('Не удалось скопировать автоматически — используйте Печать');
+  });
+}
+
+const cargoFieldErrors = new Map();
+const palletFieldErrors = new Map();
+
+function syncFieldErrorBanner(errBox, errorMap = cargoFieldErrors) {
+  if (!errBox) return;
+  const firstMsg = errorMap.values().next().value;
+  if (firstMsg) {
+    errBox.textContent = firstMsg;
+    errBox.hidden = false;
+  } else {
+    errBox.hidden = true;
+    errBox.textContent = '';
+  }
+}
+
+/**
+ * Привязка валидации после взаимодействия (blur -> проверка, input -> сброс ошибки)
+ */
+function bindAfterInteractionValidation(inputEl, minVal, maxVal, errBox, labelText, errorMap = null) {
+  if (!inputEl) return;
+  inputEl.addEventListener('blur', () => {
+    const num = parseFloat(inputEl.value);
+    const invalid = !Number.isFinite(num) || num < minVal || num > maxVal;
+    inputEl.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    if (errorMap) {
+      if (invalid) {
+        errorMap.set(inputEl.id, `${labelText}: допустимый диапазон от ${minVal} до ${maxVal}.`);
+      } else {
+        errorMap.delete(inputEl.id);
+      }
+      syncFieldErrorBanner(errBox, errorMap);
+    } else if (errBox) {
+      if (invalid) {
+        errBox.textContent = `${labelText}: допустимый диапазон от ${minVal} до ${maxVal}.`;
+        errBox.hidden = false;
+      } else {
+        errBox.hidden = true;
+        errBox.textContent = '';
+      }
+    }
+  });
 }
 
 /**
  * Привязка событий элементов управления
  */
 function bindEvents() {
+  const form = document.getElementById('calculator-form');
+  if (form) {
+    form.addEventListener('submit', (e) => e.preventDefault());
+  }
+
   // Каскад Отправления
   const regFrom = document.getElementById('select-region-from');
   const cityFrom = document.getElementById('select-city-from');
@@ -975,17 +1892,13 @@ function bindEvents() {
     regFrom.addEventListener('change', (e) => {
       state.regionFromId = e.target.value;
       populateCitySelect('from', state.regionFromId);
-      const fromCity = findCity(state.cityFromId);
-      const toCity = findCity(state.cityToId);
-      fetchRoadRoute(fromCity, toCity);
+      fetchRoadRoute();
     });
   }
   if (cityFrom) {
     cityFrom.addEventListener('change', (e) => {
       state.cityFromId = e.target.value;
-      const fromCity = findCity(state.cityFromId);
-      const toCity = findCity(state.cityToId);
-      fetchRoadRoute(fromCity, toCity);
+      fetchRoadRoute();
     });
   }
 
@@ -996,63 +1909,208 @@ function bindEvents() {
     regTo.addEventListener('change', (e) => {
       state.regionToId = e.target.value;
       populateCitySelect('to', state.regionToId);
-      const fromCity = findCity(state.cityFromId);
-      const toCity = findCity(state.cityToId);
-      fetchRoadRoute(fromCity, toCity);
+      fetchRoadRoute();
     });
   }
   if (cityTo) {
     cityTo.addEventListener('change', (e) => {
       state.cityToId = e.target.value;
-      const fromCity = findCity(state.cityFromId);
-      const toCity = findCity(state.cityToId);
-      fetchRoadRoute(fromCity, toCity);
+      fetchRoadRoute();
     });
   }
 
-  // Кнопка реверса
+  // Быстрый выбор популярных маршрутов
+  document.querySelectorAll('.quick-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const { fromReg, fromCity, toReg, toCity } = chip.dataset;
+      if (!fromReg || !fromCity || !toReg || !toCity) return;
+      state.regionFromId = fromReg;
+      state.cityFromId = fromCity;
+      state.regionToId = toReg;
+      state.cityToId = toCity;
+      state.waypoints = [];
+      if (regFrom) regFrom.value = fromReg;
+      if (regTo) regTo.value = toReg;
+      populateCitySelect('from', fromReg, fromCity);
+      populateCitySelect('to', toReg, toCity);
+      renderWaypoints();
+      fetchRoadRoute();
+    });
+  });
+
+  // Добавление промежуточной точки и реверс
+  const btnAddWaypoint = document.getElementById('btn-add-waypoint');
+  if (btnAddWaypoint) btnAddWaypoint.addEventListener('click', addWaypoint);
+
   const btnSwap = document.getElementById('btn-swap');
   if (btnSwap) btnSwap.addEventListener('click', swapLocations);
 
-  // Параметры груза
+  // Параметры груза (обычный режим)
   const weightInput = document.getElementById('cargo-weight');
   const weightKgDisplay = document.getElementById('cargo-weight-kg');
   const lengthInput = document.getElementById('cargo-length');
   const widthInput = document.getElementById('cargo-width');
   const heightInput = document.getElementById('cargo-height');
+  const cargoErrBox = document.getElementById('cargo-validation-error');
 
   if (weightInput) {
     weightInput.addEventListener('input', (e) => {
-      const val = Math.max(0.01, parseFloat(e.target.value) || 0.1);
+      const rawStr = e.target.value.trim();
+      const raw = parseFloat(rawStr);
+      if (Number.isFinite(raw) && raw >= 0.1 && raw <= 30) {
+        weightInput.setAttribute('aria-invalid', 'false');
+        cargoFieldErrors.delete(weightInput.id);
+        syncFieldErrorBanner(cargoErrBox, cargoFieldErrors);
+      }
+      const val = Math.max(0.01, raw || 0.1);
       state.weightTon = val;
       if (weightKgDisplay) weightKgDisplay.textContent = `${Math.round(val * 1000).toLocaleString('ru-RU')} кг`;
       updateAutoVehicle();
-      renderResults();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
     });
+    weightInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(weightInput, 0.1, 30, cargoErrBox, 'Вес груза (т)', cargoFieldErrors);
   }
 
   if (lengthInput) {
     lengthInput.addEventListener('input', (e) => {
-      state.lengthMm = Math.max(100, parseInt(e.target.value, 10) || 100);
+      const rawStr = e.target.value.trim();
+      const raw = parseInt(rawStr, 10);
+      if (Number.isFinite(raw) && raw >= 100 && raw <= 18000) {
+        lengthInput.setAttribute('aria-invalid', 'false');
+        cargoFieldErrors.delete(lengthInput.id);
+        syncFieldErrorBanner(cargoErrBox, cargoFieldErrors);
+      }
+      state.lengthMm = Math.max(100, raw || 100);
       updateAutoVehicle();
-      renderResults();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
     });
+    lengthInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(lengthInput, 100, 18000, cargoErrBox, 'Длина груза (мм)', cargoFieldErrors);
   }
 
   if (widthInput) {
     widthInput.addEventListener('input', (e) => {
-      state.widthMm = Math.max(100, parseInt(e.target.value, 10) || 100);
+      const rawStr = e.target.value.trim();
+      const raw = parseInt(rawStr, 10);
+      if (Number.isFinite(raw) && raw >= 100 && raw <= 4000) {
+        widthInput.setAttribute('aria-invalid', 'false');
+        cargoFieldErrors.delete(widthInput.id);
+        syncFieldErrorBanner(cargoErrBox, cargoFieldErrors);
+      }
+      state.widthMm = Math.max(100, raw || 100);
       updateAutoVehicle();
-      renderResults();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
     });
+    widthInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(widthInput, 100, 4000, cargoErrBox, 'Ширина груза (мм)', cargoFieldErrors);
   }
 
   if (heightInput) {
     heightInput.addEventListener('input', (e) => {
-      state.heightMm = Math.max(100, parseInt(e.target.value, 10) || 100);
+      const rawStr = e.target.value.trim();
+      const raw = parseInt(rawStr, 10);
+      if (Number.isFinite(raw) && raw >= 100 && raw <= 4000) {
+        heightInput.setAttribute('aria-invalid', 'false');
+        cargoFieldErrors.delete(heightInput.id);
+        syncFieldErrorBanner(cargoErrBox, cargoFieldErrors);
+      }
+      state.heightMm = Math.max(100, raw || 100);
       updateAutoVehicle();
-      renderResults();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
     });
+    heightInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(heightInput, 100, 4000, cargoErrBox, 'Высота груза (мм)', cargoFieldErrors);
+  }
+
+  // Переключатель вкладок «Обычный груз» / «Европаллеты»
+  const tabList = document.getElementById('cargo-mode-tablist');
+  if (tabList) {
+    const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
+    tabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        switchCargoMode(tab.dataset.mode);
+      });
+    });
+    tabList.addEventListener('keydown', (e) => {
+      const currentIdx = tabs.indexOf(document.activeElement);
+      if (currentIdx === -1) return;
+      let nextIdx = currentIdx;
+      if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      else return;
+      e.preventDefault();
+      tabs[nextIdx].focus();
+      switchCargoMode(tabs[nextIdx].dataset.mode);
+    });
+  }
+
+  // Параметры европаллет
+  const palletCountInput = document.getElementById('pallet-count');
+  const palletWeightInput = document.getElementById('pallet-weight');
+  const palletErrBox = document.getElementById('pallet-validation-error');
+
+  if (palletCountInput) {
+    palletCountInput.addEventListener('input', (e) => {
+      const rawStr = e.target.value.trim();
+      const raw = parseInt(rawStr, 10);
+      if (Number.isFinite(raw) && raw >= 1 && raw <= 66) {
+        palletCountInput.setAttribute('aria-invalid', 'false');
+        palletFieldErrors.delete(palletCountInput.id);
+        syncFieldErrorBanner(palletErrBox, palletFieldErrors);
+      }
+      state.palletCount = Math.max(1, raw || 1);
+      updateAutoVehicle();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
+    });
+    palletCountInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(palletCountInput, 1, 66, palletErrBox, 'Количество паллет (шт.)', palletFieldErrors);
+  }
+
+  if (palletWeightInput) {
+    palletWeightInput.addEventListener('input', (e) => {
+      const rawStr = e.target.value.trim();
+      const raw = parseFloat(rawStr);
+      if (Number.isFinite(raw) && raw >= 1 && raw <= 5000) {
+        palletWeightInput.setAttribute('aria-invalid', 'false');
+        palletFieldErrors.delete(palletWeightInput.id);
+        syncFieldErrorBanner(palletErrBox, palletFieldErrors);
+      }
+      state.palletWeightKg = Math.max(1, raw || 1);
+      updateAutoVehicle();
+      renderResults(rawStr === '' ? 'none' : 'debounced');
+    });
+    palletWeightInput.addEventListener('change', () => renderResults('immediate'));
+    bindAfterInteractionValidation(palletWeightInput, 1, 5000, palletErrBox, 'Вес 1 паллеты (кг)', palletFieldErrors);
+  }
+
+  // Модальное окно предупреждений
+  const warningDialog = document.getElementById('warning-modal');
+  const warningCloseBtn = document.getElementById('warning-modal-close');
+  const warningAckBtn = document.getElementById('warning-modal-ack');
+  if (warningDialog) {
+    warningDialog.addEventListener('close', () => {
+      state.dismissedWarningKey = state.activeWarningKey;
+    });
+    if (warningCloseBtn) {
+      warningCloseBtn.addEventListener('click', () => warningDialog.close('dismiss'));
+    }
+    if (warningAckBtn) {
+      warningAckBtn.addEventListener('click', () => warningDialog.close('ack'));
+    }
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (ev) => {
+        const r = warningDialog.getBoundingClientRect();
+        return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+      };
+      warningDialog.addEventListener('pointerdown', (ev) => { pressedOutside = isOutside(ev); });
+      warningDialog.addEventListener('pointerup', (ev) => {
+        if (pressedOutside && isOutside(ev)) warningDialog.close('backdrop');
+      });
+    }
   }
 
   // Ручной выбор транспорта
@@ -1075,6 +2133,19 @@ function bindEvents() {
     });
   }
 
+  // Переключатель стилей карты (OSM / Светлая)
+  document.querySelectorAll('.layer-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setBaseTileLayer(btn.dataset.tile);
+    });
+  });
+
+  // Закрытие тоста для фокус-менеджмента и фолбэка без Popover API
+  const toastClose = document.getElementById('app-toast-close');
+  if (toastClose) {
+    toastClose.addEventListener('click', () => hideToast(true));
+  }
+
   // Кнопки действий
   const btnCopy = document.getElementById('btn-copy');
   const btnPrint = document.getElementById('btn-print');
@@ -1083,37 +2154,35 @@ function bindEvents() {
 
   // Цена дизельного топлива: ручной ввод + кнопка обновить
   const fuelInput = document.getElementById('fuel-price-input');
-  const btnFetch  = document.getElementById('btn-fetch-fuel');
+  const fuelErrEl = document.getElementById('fuel-price-error');
+  const btnFetch = document.getElementById('btn-fetch-fuel');
   if (fuelInput) {
-    fuelInput.addEventListener('input', (e) => {
-      const val = parseFloat(e.target.value);
+    const syncFuel = (val) => {
       if (val >= 10 && val <= 300) {
+        fuelInput.setAttribute('aria-invalid', 'false');
+        if (fuelErrEl) fuelErrEl.hidden = true;
         state.dieselPricePerLiter = val;
         updateDynamicRatesDisplay();
         renderResults();
       }
-    });
-    fuelInput.addEventListener('change', (e) => {
-      const val = parseFloat(e.target.value);
-      if (val >= 10 && val <= 300) {
-        state.dieselPricePerLiter = val;
-        updateDynamicRatesDisplay();
-        renderResults();
-      }
-    });
+    };
+    fuelInput.addEventListener('input', (e) => syncFuel(parseFloat(e.target.value)));
+    fuelInput.addEventListener('change', (e) => syncFuel(parseFloat(e.target.value)));
+    bindAfterInteractionValidation(fuelInput, 10, 300, fuelErrEl, 'Цена дизельного топлива (грн/л)');
   }
-  if (btnFetch) btnFetch.addEventListener('click', fetchFuelPrice);
+  if (btnFetch) btnFetch.addEventListener('click', () => fetchFuelPrice(true));
 }
 
 // Запуск при загрузке документа
 document.addEventListener('DOMContentLoaded', () => {
   initRegionSelects();
+  renderWaypoints();
   bindEvents();
   initMap();
   updateAutoVehicle();
-  updateDynamicRatesDisplay(); // Инициализация динамических тарифов по ДТ
+  updateDynamicRatesDisplay();
+  renderResults();
 
-  const fromCity = findCity(state.cityFromId);
-  const toCity = findCity(state.cityToId);
-  fetchRoadRoute(fromCity, toCity);
+  fetchRoadRoute();
+  fetchFuelPrice(false);
 });
